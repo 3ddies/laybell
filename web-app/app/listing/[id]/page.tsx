@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { sb, isVisibleProfile } from '@/lib/supabase';
 import { formatCount, gradientFor } from '@/lib/format';
 import { LISTING_PUBLIC_COLS, CATEGORY_LABEL, dealRows, listingAppLink, saleTypes, priceForKind, type WebListing } from '@/lib/shop';
+import { SITE_URL } from '@/lib/site';
 import { TierBadge, NotFoundState } from '../../components';
 import ProtectedAudio from '../../ProtectedAudio';
 import ListingActions from './ListingActions';
@@ -59,8 +60,39 @@ export default async function ListingPage({ params }: { params: { id: string } }
   if ((l.sales_count ?? 0) > 0) stats.push(`${formatCount(l.sales_count!)} sold`);
   if ((l.free_count ?? 0) > 0) stats.push(`${formatCount(l.free_count!)} downloaded`);
 
+  // Product structured data (schema.org) so Google can show this beat as a rich
+  // result with its price. The offer uses the lowest available price (lease or
+  // sell); a free-only listing offers 0. No money logic — it mirrors the public
+  // display price the page already renders.
+  const offerPrices = [priceCents.sell, priceCents.lease].filter(
+    (p): p is number => typeof p === 'number' && p > 0,
+  );
+  const lowCents = offerPrices.length ? Math.min(...offerPrices) : t.free ? 0 : null;
+  const jsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'Product',
+    name: l.title,
+    description: (l.description || `${cat}${l.genre ? ` · ${l.genre}` : ''} on Laybell`).slice(0, 300),
+    ...(l.cover_url ? { image: l.cover_url } : {}),
+    category: cat,
+    brand: { '@type': 'Brand', name: 'Laybell' },
+    ...(lowCents != null
+      ? {
+          offers: {
+            '@type': 'Offer',
+            price: (lowCents / 100).toFixed(2),
+            priceCurrency: l.currency || 'USD',
+            availability: 'https://schema.org/InStock',
+            url: `${SITE_URL}/listing/${l.id}`,
+            ...(sellerName ? { seller: { '@type': 'Person', name: sellerName } } : {}),
+          },
+        }
+      : {}),
+  };
+
   return (
     <main className="listing shopdark">
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
       <div className="wrap lwrap">
         <div className="lmedia">
           <div className="lcover" style={!l.cover_url ? { background: gradientFor(l.id) } : undefined}>

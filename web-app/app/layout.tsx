@@ -4,6 +4,7 @@ import { Inter, Nunito } from 'next/font/google';
 import AuthNav from './AuthNav';
 import CartLink from './CartLink';
 import SearchBox from './SearchBox';
+import { SITE_URL } from '@/lib/site';
 
 // Inter is the site's one UI/display face — clean, iOS/SF-Pro feel, the same look
 // the music tab uses. globals.css aliases --f-display and --f-body to --f-ui, so
@@ -14,8 +15,26 @@ const ui = Inter({ subsets: ['latin'], variable: '--f-ui', display: 'swap', weig
 const logo = Nunito({ subsets: ['latin'], variable: '--f-logo', display: 'swap', weight: ['700', '800', '900'] });
 
 export const metadata: Metadata = {
-  title: { default: 'Laybell', template: '%s · Laybell' },
-  description: 'Laybell is the home for music creators — drop albums and singles, sell and lease beats, go live, and grow your audience.',
+  metadataBase: new URL(SITE_URL),
+  title: { default: 'Laybell — sell beats, make music, get paid', template: '%s · Laybell' },
+  description: 'Run your own beat shop and get paid. Laybell is the home for music creators — sell and lease beats, drop albums and singles, go live, and build your audience.',
+  applicationName: 'Laybell',
+  keywords: ['sell beats', 'buy beats', 'type beats', 'beat shop', 'beatmaker', 'music producer', 'lease beats', 'sample packs', 'music social app'],
+  alternates: { canonical: '/' },
+  openGraph: {
+    type: 'website',
+    siteName: 'Laybell',
+    url: SITE_URL,
+    title: 'Laybell — sell beats, make music, get paid',
+    description: 'Run your own beat shop and get paid. Sell and lease beats, drop music, and go live — the home for music creators.',
+    images: [{ url: '/hero-bg-poster.jpg', width: 1200, height: 630, alt: 'Laybell — the home for music creators' }],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'Laybell — sell beats, make music, get paid',
+    description: 'Run your own beat shop and get paid. The home for music creators.',
+    images: ['/hero-bg-poster.jpg'],
+  },
 };
 
 const OPEN = 'https://laybell.app/open.html';

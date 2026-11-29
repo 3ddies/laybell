@@ -125,6 +125,19 @@ export default async function Home() {
         </div>
       </section>
 
+      {/* For creators — the earning pitch (supply side). The line the owner wants
+          leading everywhere: run your own beat shop and get paid. */}
+      <section className="hm-appcta">
+        <div className="wrap hm-appcta-inner">
+          <div className="hm-appcta-text">
+            <span className="hm-kicker">For creators</span>
+            <h2 className="hm-h2">Run your own beat shop and get paid.</h2>
+            <p>List your beats, set your buy and lease prices, and keep the earnings — real payouts to your bank. Your storefront is free; set it up in the app.</p>
+          </div>
+          <OpenCTA label="Start selling" />
+        </div>
+      </section>
+
       {/* What Laybell is — practical overview */}
       <section className="wrap hm-features">
         <h2 className="hm-h2 hm-center">Everything in one place</h2>
