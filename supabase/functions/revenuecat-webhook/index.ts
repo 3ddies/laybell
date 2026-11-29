@@ -147,8 +147,23 @@ serve(async (req) => {
       // untagged purchase is credited back server-side, never guessed to a listing.
       const itemCents = ITEM_PRODUCTS[productId];
       if (itemCents) {
-        const intentId: string | null =
+        // The intent tag is a uuid issued by shop_begin_iap_order. Validate its
+        // SHAPE before handing it to shop_deliver_paid_order (whose p_intent_id is a
+        // uuid): a malformed value makes PostgREST 400 the uuid cast → this webhook
+        // 500s → RevenueCat retries the SAME bad event forever, and the paid buyer
+        // never gets the recorded-for-follow-up treatment. Treat a malformed tag as
+        // NO tag, so delivery takes the no_tag path (records the payment + 2xx) and a
+        // beat_bad_tag trace is left for manual recovery. The current client only ever
+        // emits a real uuid, so this is a defensive guard, not an expected path.
+        const rawIntent: string | null =
           event.subscriber_attributes?.laybellPendingOrder?.value ?? null;
+        const intentId: string | null =
+          rawIntent && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawIntent)
+            ? rawIntent
+            : null;
+        if (rawIntent && !intentId) {
+          logFailure('beat_bad_tag', { user: appUserId, product: productId, tag: rawIntent });
+        }
         const { data: result, error } = await admin.rpc('shop_deliver_paid_order', {
           p_buyer: appUserId,
           p_paid_cents: itemCents,
