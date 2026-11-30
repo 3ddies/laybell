@@ -142,10 +142,12 @@ export function StoriesTraySkeleton() {
 }
 
 // avatar + two text lines, optional trailing block (e.g. a Follow button).
-export function ListRowSkeleton({ trailing = true }: { trailing?: boolean }) {
+// `size` lets a caller match its real avatar (people lists use a bigger one than
+// messages / search) so the placeholder previews the right proportions.
+export function ListRowSkeleton({ trailing = true, size = 48 }: { trailing?: boolean; size?: number }) {
   return (
     <View style={s.listRow}>
-      <SkeletonCircle size={48} />
+      <SkeletonCircle size={size} />
       <View style={s.listRowText}>
         <SkeletonLine w={150} h={12} />
         <SkeletonLine w={100} h={10} style={{ marginTop: 7 }} />
@@ -238,10 +240,10 @@ export function ProfileSkeleton() {
   );
 }
 
-export function ListRowsSkeleton({ rows = 8, trailing = true }: { rows?: number; trailing?: boolean }) {
+export function ListRowsSkeleton({ rows = 8, trailing = true, size = 48 }: { rows?: number; trailing?: boolean; size?: number }) {
   return (
     <View style={s.flex}>
-      {Array.from({ length: rows }).map((_, i) => <ListRowSkeleton key={i} trailing={trailing} />)}
+      {Array.from({ length: rows }).map((_, i) => <ListRowSkeleton key={i} trailing={trailing} size={size} />)}
     </View>
   );
 }

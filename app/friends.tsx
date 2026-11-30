@@ -8,19 +8,17 @@ import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../lib/supabase';
 import { useFollow } from '../contexts/FollowContext';
 import { useStories } from '../contexts/StoriesContext';
-import StoryAvatar from '../components/StoryAvatar';
-import BadgeEmblem from '../components/BadgeEmblem';
-import FollowButton from '../components/FollowButton';
+import UserListRow, { type UserListRowUser } from '../components/UserListRow';
 import {
   getRotatingSuggestions, loadContactHashesIfEnabled, reasonLabel, isNewSuggestion, type SuggestedAccount,
 } from '../lib/suggestions';
 import { maskHiddenProfile } from '../lib/hiddenProfile';
-import { SPACING, RADIUS, type ThemePalette } from '../constants/theme';
+import { SPACING, type ThemePalette } from '../constants/theme';
 import { useTheme, useThemedStyles } from '../contexts/ThemeContext';
 import { useTranslation } from '../contexts/LanguageContext';
 import { ListRowsSkeleton } from '../components/Skeleton';
 
-type Profile = { id: string; username: string; display_name: string; avatar_url: string | null; badge_tier?: string | null; badge_show?: boolean | null };
+type Profile = UserListRowUser;
 
 // The current user's friends (mutual follows). Below the list — once they've
 // scrolled past it — a rotating "Suggested for you" section to discover more
@@ -79,28 +77,16 @@ export default function FriendsScreen() {
   // Drop anyone just followed so the discovery list stays fresh as they tap.
   const liveSuggestions = suggestions.filter(s => !following.has(s.id));
 
-  const renderRow = (p: Profile, sub?: string) => (
-    <View style={styles.userRow}>
-      <TouchableOpacity style={styles.userLeft} onPress={() => router.push(`/profile/${p.id}`)}>
-        <StoryAvatar userId={p.id} avatarUrl={p.avatar_url} name={p.display_name} size={46} showPresence />
-        <View style={styles.userInfo}>
-          <View style={styles.nameRow}>
-            <Text style={styles.displayName} numberOfLines={1}>{p.display_name}</Text>
-            <BadgeEmblem profile={p} size={13} />
-          </View>
-          {!!p.username && <Text style={styles.username} numberOfLines={1}>@{p.username}</Text>}
-          {sub ? <Text style={styles.reason} numberOfLines={1}>{sub}</Text> : null}
-        </View>
-      </TouchableOpacity>
-      <FollowButton userId={p.id} />
-    </View>
-  );
-
   const footer = liveSuggestions.length ? (
     <View style={styles.suggestSection}>
       <Text style={styles.sectionTitle}>{t('friends.suggested')}</Text>
       {liveSuggestions.map(s => (
-        <View key={s.id}>{renderRow(s, reasonLabel(isNewSuggestion(s) ? 'new' : s.reason))}</View>
+        <UserListRow
+          key={s.id}
+          user={s}
+          sub={reasonLabel(isNewSuggestion(s) ? 'new' : s.reason)}
+          showPresence
+        />
       ))}
     </View>
   ) : null;
@@ -116,9 +102,7 @@ export default function FriendsScreen() {
       </View>
 
       {loading ? (
-        <View style={styles.list}>
-          <ListRowsSkeleton rows={7} trailing />
-        </View>
+        <ListRowsSkeleton rows={7} trailing size={56} />
       ) : (
         <FlatList
           data={friends}
@@ -133,7 +117,7 @@ export default function FriendsScreen() {
               <Text style={styles.emptySub}>{t('friends.emptySub')}</Text>
             </View>
           }
-          renderItem={({ item }) => renderRow(item)}
+          renderItem={({ item }) => <UserListRow user={item} showPresence />}
           ListFooterComponent={footer}
         />
       )}
@@ -143,7 +127,6 @@ export default function FriendsScreen() {
 
 const makeStyles = (colors: ThemePalette) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
-  centered: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   header: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     paddingHorizontal: SPACING.sm, paddingTop: SPACING.xxl + SPACING.sm, paddingBottom: SPACING.md,
@@ -152,25 +135,15 @@ const makeStyles = (colors: ThemePalette) => StyleSheet.create({
   backBtn: { padding: SPACING.sm },
   headerTitle: { color: colors.text, fontSize: 18, fontWeight: '800' },
 
-  list: { padding: SPACING.md, gap: SPACING.sm, flexGrow: 1 },
+  // Edge-to-edge rows carry their own padding; the list only breathes top/bottom.
+  list: { paddingTop: SPACING.sm, paddingBottom: SPACING.lg, flexGrow: 1 },
   sectionTitle: {
     color: colors.textTertiary, fontSize: 11, fontWeight: '700',
-    textTransform: 'uppercase', letterSpacing: 0.8, paddingHorizontal: SPACING.xs, marginBottom: SPACING.xs,
+    textTransform: 'uppercase', letterSpacing: 0.8, paddingHorizontal: SPACING.md, marginBottom: SPACING.xs,
   },
-  userRow: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    backgroundColor: colors.surfaceLight, borderRadius: RADIUS.md,
-    padding: SPACING.md, borderWidth: 1, borderColor: colors.border, gap: SPACING.sm,
-  },
-  userLeft: { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, flex: 1 },
-  userInfo: { flex: 1 },
-  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  displayName: { color: colors.text, fontSize: 15, fontWeight: '700', flexShrink: 1 },
-  username: { color: colors.textSecondary, fontSize: 12, marginTop: 1 },
-  reason: { color: colors.primaryLight, fontSize: 11, fontWeight: '600', marginTop: 2 },
 
   // Discovery section below the friends list.
-  suggestSection: { gap: SPACING.sm, marginTop: SPACING.lg },
+  suggestSection: { marginTop: SPACING.lg },
 
   empty: { alignItems: 'center', paddingTop: SPACING.xxl, gap: SPACING.sm, paddingHorizontal: SPACING.xl },
   emptyText: { color: colors.text, fontSize: 16, fontWeight: '700' },

@@ -10,6 +10,10 @@ import { SPACING, type ThemePalette } from '../constants/theme';
 import { fetchStorybooks, getCachedStorybooks, fetchStorybookFull, updateStorybook, deleteStorybook, archiveStorybook, ensureAutoRecaps, type Storybook } from '../lib/storybooks';
 import type { SourceRect } from '../lib/stories';
 
+// Module-wide guard so auto-recap compilation runs at most once per user per session,
+// even though the own profile mounts this shelf on every tab (see the effect below).
+const recapsCompiled = new Set<string>();
+
 /**
  * The row of a user's storybooks under the profile hero — Instagram story-highlights
  * style: a circular cover per book with its title beneath. Your OWN profile always
@@ -44,8 +48,14 @@ export default function StorybookShelf({ userId, isOwn, compact = false }: { use
   // Compile the owner's auto recaps (monthly "<Month Year> Recap" + yearly "<Year> Recap")
   // once per session, then refresh the shelf so any new ones appear. Best-effort — it
   // self-degrades to nothing if the tables aren't set up or there's nothing to compile.
+  //
+  // Guarded module-wide: the own profile renders this shelf on EVERY tab, so without
+  // the guard each of the (up to 5) mounted shelves fired ensureAutoRecaps — redundant
+  // work AND a source of flashes as each one's refetch re-rendered the covers. Compile
+  // once per user; the focus `load` above then surfaces any new recaps on every shelf.
   useEffect(() => {
-    if (!isOwn || !userId) return;
+    if (!isOwn || !userId || recapsCompiled.has(userId)) return;
+    recapsCompiled.add(userId);
     let alive = true;
     ensureAutoRecaps(userId).then((created) => {
       if (created && alive) fetchStorybooks(userId).then((b) => { if (alive) setBooks(b); });
@@ -167,7 +177,11 @@ export default function StorybookShelf({ userId, isOwn, compact = false }: { use
               ref={(n) => { if (n) coverRefs.current.set(b.id, n as unknown as View); else coverRefs.current.delete(b.id); }}
             >
               {b.cover_url ? (
-                <Image source={{ uri: b.cover_url }} style={[styles.cover, { width: sz, height: sz, borderRadius: sz / 2 }]} contentFit="cover" transition={120} />
+                // No fade transition: this shelf now renders inside the profile's
+                // scroll list (and on every tab of the own profile), so it re-renders
+                // on focus / new recaps — a fade would re-play each time and read as a
+                // flash. A cached cover (the common case) just paints instantly.
+                <Image source={{ uri: b.cover_url }} style={[styles.cover, { width: sz, height: sz, borderRadius: sz / 2 }]} contentFit="cover" transition={0} cachePolicy="memory-disk" recyclingKey={b.id} />
               ) : (
                 <View style={[styles.cover, styles.emptyCover, { width: sz, height: sz, borderRadius: sz / 2 }]}>
                   <Ionicons name="book" size={compact ? 18 : 22} color={styles.newGlyph.color} />

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { LayoutChangeEvent } from 'react-native';
 import { useSharedValue, useAnimatedScrollHandler, useAnimatedStyle } from 'react-native-reanimated';
 
@@ -71,5 +71,69 @@ export function useScrollAwayHeader(tabKeys: readonly string[], activeTab: strin
     [handlers, tabKeys],
   );
 
-  return { onScrollForTab, onOverlayLayout, overlayH, headerStyle };
+  // ── Pin the header across tab switches (the Instagram feel) ──────────────────
+  // Each tab keeps its own scroll offset, so switching between a scrolled tab and
+  // a fresh one would POP the header to a new spot. On every switch we carry the
+  // outgoing tab's header offset onto the incoming body: scroll it to the same
+  // position (clamped to the header's height) so the header holds still and only
+  // the grid underneath changes.
+  //
+  // Done imperatively through a plain ref + scrollToOffset (FlashList) / scrollTo
+  // (ScrollView), NOT a Reanimated worklet — so it works whether a tab body is an
+  // animated FlashList or a plain one, and it is purely ADDITIVE: if a ref is
+  // missing it simply no-ops and the header falls back to today's behaviour.
+  // Register each body with `ref={setTabRef(key)}`.
+  const tabRefs = useRef<Record<string, any>>({});
+  const setTabRef = useCallback(
+    (key: string) => (r: any) => { if (r) tabRefs.current[key] = r; },
+    [],
+  );
+  const prevActiveRef = useRef(activeTab);
+  useEffect(() => {
+    const prev = prevActiveRef.current;
+    prevActiveRef.current = activeTab;
+    // This handles a TAP switch: it aligns the incoming body before the animated
+    // page change reveals it, so the header holds. A finger SWIPE instead aligns
+    // on drag-start (pinOthersTo), before the finger reveals the neighbour; by the
+    // time this runs on settle the tab is already aligned and the guard below
+    // no-ops. Both clamp identically, so whichever runs second never re-hops.
+    if (prev === activeTab || overlayH <= 0) return;
+    const prevIdx = Math.max(0, tabKeys.indexOf(prev));
+    const newIdx = Math.max(0, tabKeys.indexOf(activeTab));
+    const clamp = (v: number) => (v < 0 ? 0 : v > overlayH ? overlayH : v);
+    const target = clamp(scrollYs[prevIdx].value);
+    // Already aligned (both fully collapsed, or both at the top) → nothing to do.
+    if (Math.abs(clamp(scrollYs[newIdx].value) - target) < 0.5) return;
+    scrollYs[newIdx].value = target; // header reads the carried offset at once
+    const ref = tabRefs.current[activeTab];
+    if (ref) {
+      if (typeof ref.scrollToOffset === 'function') ref.scrollToOffset({ offset: target, animated: false });
+      else if (typeof ref.scrollTo === 'function') ref.scrollTo({ y: target, animated: false });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, overlayH]);
+
+  // Align every OTHER tab's body to the active tab's current header offset, NOW —
+  // called by a pager at drag-start, so the neighbour it is about to reveal
+  // already sits where the pinned header expects it and nothing hops into place.
+  // Clamped to the header's height: tabs share the header COLLAPSE, never a full
+  // deep-scroll offset, so a shorter tab is never yanked past its own content.
+  const pinOthersTo = (activeKey: string) => {
+    if (overlayH <= 0) return;
+    const clamp = (v: number) => (v < 0 ? 0 : v > overlayH ? overlayH : v);
+    const aIdx = Math.max(0, tabKeys.indexOf(activeKey));
+    const target = clamp(scrollYs[aIdx].value);
+    tabKeys.forEach((k, i) => {
+      if (k === activeKey) return;
+      if (Math.abs(clamp(scrollYs[i].value) - target) < 0.5) return;
+      scrollYs[i].value = target;
+      const ref = tabRefs.current[k];
+      if (ref) {
+        if (typeof ref.scrollToOffset === 'function') ref.scrollToOffset({ offset: target, animated: false });
+        else if (typeof ref.scrollTo === 'function') ref.scrollTo({ y: target, animated: false });
+      }
+    });
+  };
+
+  return { onScrollForTab, onOverlayLayout, overlayH, headerStyle, setTabRef, pinOthersTo };
 }

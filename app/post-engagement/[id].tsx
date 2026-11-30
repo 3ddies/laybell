@@ -7,11 +7,9 @@ import PagerView from 'react-native-pager-view';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../../lib/supabase';
-import { SPACING, RADIUS, type ThemePalette } from '../../constants/theme';
+import { SPACING, type ThemePalette } from '../../constants/theme';
 import { useTheme, useThemedStyles } from '../../contexts/ThemeContext';
-import StoryAvatar from '../../components/StoryAvatar';
-import BadgeEmblem from '../../components/BadgeEmblem';
-import FollowButton from '../../components/FollowButton';
+import UserListRow from '../../components/UserListRow';
 import { ListRowsSkeleton } from '../../components/Skeleton';
 import { useStories } from '../../contexts/StoriesContext';
 import { useTranslation } from '../../contexts/LanguageContext';
@@ -138,28 +136,14 @@ export default function PostEngagementScreen() {
   const tabWidth = tabBarW / OWNER_TABS.length;
 
   function renderRow({ item }: { item: EngagementUser }) {
-    return (
-      <View style={styles.userRow}>
-        <TouchableOpacity style={styles.userLeft} onPress={() => router.push(`/profile/${item.id}`)}>
-          <StoryAvatar userId={item.id} avatarUrl={item.avatar_url} name={item.display_name} size={46} />
-          <View style={{ flex: 1 }}>
-            <View style={styles.nameRow}>
-              <Text style={styles.displayName} numberOfLines={1}>{item.display_name}</Text>
-              <BadgeEmblem profile={item} size={13} />
-            </View>
-            {!!item.username && <Text style={styles.username} numberOfLines={1}>@{item.username}</Text>}
-          </View>
-        </TouchableOpacity>
-        <FollowButton userId={item.id} />
-      </View>
-    );
+    return <UserListRow user={item} />;
   }
 
   function renderListPage(which: 'likes' | 'reposts') {
     const data = which === 'likes' ? likers : reposters;
     const more = which === 'likes' ? likersMore : repostersMore;
     if (data === null) {
-      return <View style={styles.list}><ListRowsSkeleton rows={8} trailing /></View>;
+      return <ListRowsSkeleton rows={8} trailing size={56} />;
     }
     return (
       <FlatList
@@ -271,17 +255,8 @@ const makeStyles = (colors: ThemePalette) => StyleSheet.create({
   tabLabelActive: { color: colors.text },
   tabUnderline: { position: 'absolute', bottom: 0, left: 0, height: 2, backgroundColor: colors.text },
 
-  // List rows (mirrors the followers/following list)
-  list: { padding: SPACING.md, gap: SPACING.sm, flexGrow: 1 },
-  userRow: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    backgroundColor: colors.surfaceLight, borderRadius: RADIUS.md,
-    padding: SPACING.md, borderWidth: 1, borderColor: colors.border,
-  },
-  userLeft: { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, flex: 1 },
-  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  displayName: { color: colors.text, fontSize: 15, fontWeight: '700', flexShrink: 1 },
-  username: { color: colors.textSecondary, fontSize: 12, marginTop: 1 },
+  // Edge-to-edge rows carry their own padding; the list only breathes top/bottom.
+  list: { paddingTop: SPACING.xs, paddingBottom: SPACING.lg, flexGrow: 1 },
 
   // Empty + saved-stat states
   empty: { alignItems: 'center', paddingTop: SPACING.xxl, gap: SPACING.md },

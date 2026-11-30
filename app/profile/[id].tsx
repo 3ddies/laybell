@@ -13,6 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useCallback, useEffect, useMemo, useState, useRef, type ReactElement } from 'react';
 import { FlashList } from '@shopify/flash-list';
 import Reanimated from 'react-native-reanimated';
+import PagerView from 'react-native-pager-view';
 import { orderProfileTabs, tabContent } from '../../lib/profileTabOrder';
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
@@ -141,7 +142,7 @@ export default function PublicProfileScreen() {
 
   // The profile card + tab strip scroll away as the active tab's feed scrolls —
   // one absolute header layer, native-driver scroll-linked (useScrollAwayHeader).
-  const { onScrollForTab, onOverlayLayout, overlayH, headerStyle } = useScrollAwayHeader(TAB_KEYS, activeTab);
+  const { onScrollForTab, onOverlayLayout, overlayH, headerStyle, setTabRef, pinOthersTo } = useScrollAwayHeader(TAB_KEYS, activeTab);
 
   // This screen writes its own follow row (it owns the follower count and the
   // private-post visibility that depend on it), so it has to tell the shared
@@ -210,30 +211,48 @@ export default function PublicProfileScreen() {
     if (wantMusic && orderedKeys.includes('music')) { deepTabHandledRef.current = true; setActiveTab('music'); }
   }, [tabParam, orderedKeys]);
 
-  // Slide the incoming sub-tab in from the travel direction (Music-pill style).
-  const tabAnimX = useRef(new Animated.Value(0)).current;
-  // Tracked by KEY, not index — the order shifts when content loads, and an
-  // index check would misread that as a tab switch and fire a spurious slide.
-  const prevTabKeyRef = useRef(activeTab);
-  const pendingSlideRef = useRef(false);
-  // Start offset seeded DURING RENDER — see the twin block in
-  // app/(tabs)/profile.tsx for why. Short version: hidden pages are
-  // display:none, so revealing one lays it out fresh; seeding in an effect
-  // painted that fresh layout at rest for one frame before the slide began.
-  if (prevTabKeyRef.current !== activeTab) {
-    const prevIdx = orderedKeys.indexOf(prevTabKeyRef.current);
-    const dir = prevIdx < 0 || orderedKeys.indexOf(activeTab) > prevIdx ? 1 : -1;
-    prevTabKeyRef.current = activeTab;
-    tabAnimX.stopAnimation();
-    tabAnimX.setValue(dir * SCREEN_W);
-    pendingSlideRef.current = true;
-  }
+  // ── Sub-tab content: a real finger-following pager (the Instagram feel) ──────
+  // A native PagerView owns the horizontal swipe, so the grids track the finger
+  // 1:1 and snap from one to the next — the fluid "scroll between pages" feel —
+  // and its backing scroll view DELAYS touches to the grids, so starting a swipe
+  // on a tile no longer flashes its press state; only a real tap does. The pinned
+  // header is its own layer ABOVE the pager, so it never slides, only the grids
+  // move under it. Pages are laid out in orderedKeys order — the same order the
+  // tabs use — so a swipe is always a one-tab move; all pages stay mounted
+  // (offscreenPageLimit) so none re-paints on reveal.
+  //
+  // activeTab stays the source of truth: a tab tap (or a deep link) sets it and
+  // the effect drives the pager to match; a swipe moves the pager and
+  // onPageSelected writes activeTab back. pagerPosRef guards that round trip so
+  // neither direction loops or fights the other.
+  const pagerRef = useRef<PagerView>(null);
+  const pagerPosRef = useRef(Math.max(0, orderedKeys.indexOf(activeTab)));
+  // Live swipe position (0 = first tab … N-1 = last), updated every frame of a
+  // drag. The tab bar's sliding underline and its label colour cross-fade read off
+  // this, so the active tab resolves continuously under the finger instead of
+  // flipping on release. Core Animated / JS-driven, like the followers⇄following
+  // switcher — onPageScroll already crosses the bridge, so a native driver on top
+  // buys nothing. tabsRowW (measured) turns the position into a pixel offset;
+  // tabs are equal-width, so each slot is just the row width over the tab count.
+  const pagerScrollX = useRef(new Animated.Value(Math.max(0, orderedKeys.indexOf(activeTab)))).current;
+  const [tabsRowW, setTabsRowW] = useState(Dimensions.get('window').width);
+  const onPageScroll = useCallback((e: { nativeEvent: { position: number; offset: number } }) => {
+    pagerScrollX.setValue(e.nativeEvent.position + e.nativeEvent.offset);
+  }, [pagerScrollX]);
+  const onPageSelected = useCallback((e: { nativeEvent: { position: number } }) => {
+    const pos = e.nativeEvent.position;
+    pagerPosRef.current = pos;
+    pagerScrollX.setValue(pos); // land exactly on the integer when it settles
+    const key = orderedKeysRef.current[pos];
+    if (key) setActiveTab(key);
+  }, [pagerScrollX]);
   useEffect(() => {
-    if (!pendingSlideRef.current) return;
-    pendingSlideRef.current = false;
-    Animated.timing(tabAnimX, { toValue: 0, duration: 240, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab]);
+    const i = Math.max(0, orderedKeys.indexOf(activeTab));
+    if (i !== pagerPosRef.current) {
+      pagerPosRef.current = i;
+      pagerRef.current?.setPage(i);
+    }
+  }, [activeTab, orderedKeys]);
 
   // One step per gesture — armed on grant, spent the moment a step fires.
   const swipeFiredRef = useRef(false);
@@ -901,6 +920,7 @@ export default function PublicProfileScreen() {
         ListEmptyComponent={renderGridEmpty(key)}
         contentContainerStyle={[styles.pageContent, { paddingTop: overlayH }]}
         showsVerticalScrollIndicator={false}
+        ref={setTabRef(key)}
         onScroll={onScrollForTab(key)}
         scrollEventThrottle={16}
         refreshControl={refreshControl}
@@ -927,9 +947,11 @@ export default function PublicProfileScreen() {
   };
 
   return (
-    // pageSwipePan lives on the ROOT: flings anywhere — header, grid, empty
-    // space — step the sub-tabs; a right-fling on Posts goes straight back.
-    <View style={styles.container} {...pageSwipePan.panHandlers}>
+    // The sub-tabs are a native PagerView now (it owns horizontal swipes), so the
+    // root no longer carries the fling stepper — the two would fight over the same
+    // gesture. Back is the top-bar button (right-swipe-to-go-back is dropped here;
+    // PagerView can't swipe past the first page).
+    <View style={styles.container}>
       {/* No native back-swipe — the root fling responder + the back button
           handle going back, so nothing competes with the sub-tab swipes. */}
       <Stack.Screen options={{ gestureEnabled: false }} />
@@ -1126,32 +1148,73 @@ export default function PublicProfileScreen() {
         </View>
       )}
 
-      {/* Tabs — tap or swipe anywhere on the page to switch */}
-      <View style={styles.tabsRow}>
-        {orderedTabs.map((tab) => (
+      {/* Tabs — tap or swipe to switch. The underline SLIDES with the swipe and
+          the labels cross-fade their colour, both read live off pagerScrollX, so
+          the bar tracks the finger rather than snapping on release. */}
+      <View style={styles.tabsRow} onLayout={(e) => { const w = e.nativeEvent.layout.width; if (w > 0) setTabsRowW(w); }}>
+        {orderedTabs.map((tab, i) => (
           <TouchableOpacity
             key={tab.key}
-            style={[styles.tab, activeTab === tab.key && styles.activeTab, activeTab === tab.key && activeTabDyn]}
+            style={styles.tab}
+            activeOpacity={0.7}
             onPress={() => setActiveTab(tab.key)}
           >
-            <Text style={[styles.tabText, activeTab === tab.key && styles.activeTabText, activeTab === tab.key && { color: tabAccent }]}>{t(`profile.tab.${tab.key}`)}</Text>
+            <Animated.Text
+              style={[styles.tabText, {
+                // Accent at this tab, fading to the quiet colour one tab away.
+                color: pagerScrollX.interpolate({
+                  inputRange: [i - 1, i, i + 1],
+                  outputRange: [colors.textSecondary, tabAccent, colors.textSecondary],
+                  extrapolate: 'clamp',
+                }),
+              }]}
+            >
+              {t(`profile.tab.${tab.key}`)}
+            </Animated.Text>
           </TouchableOpacity>
         ))}
+        {/* Sliding underline. Equal-width tabs → each slot is rowW / count, and the
+            offset is simply the live position × slot width. */}
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.tabUnderline,
+            {
+              width: tabsRowW / Math.max(1, orderedTabs.length),
+              backgroundColor: tabAccent,
+              transform: [{ translateX: Animated.multiply(pagerScrollX, tabsRowW / Math.max(1, orderedTabs.length)) }],
+            },
+          ]}
+        />
       </View>
       </Reanimated.View>
 
-      {/* Sub-tab pages — ALL stay mounted; switching just flips visibility, so
-          a step never pays a grid-mount cost mid-swipe. The visible page slides
-          in from the travel direction (same pattern as the Music pills). */}
-      <Animated.View style={[styles.pager, { transform: [{ translateX: tabAnimX }] }]}>
-        {TAB_KEYS.map((key) => {
+      {/* Sub-tab pages — ALL stay mounted and laid out at full size; switching
+          just flips which one is visible, so it is INSTANT. The old full-width
+          slide was removed: it swept the whole profile body (banner + grid)
+          across a white gap, which read as a glitchy "page refresh / flash" on
+          every tab tap. An instant swap of already-rendered pages is clean. */}
+      <PagerView
+        ref={pagerRef}
+        style={styles.pager}
+        initialPage={pagerPosRef.current}
+        onPageSelected={onPageSelected}
+        onPageScroll={onPageScroll}
+        // The moment a drag begins, align the other tabs to the active one's
+        // header offset so the neighbour slides in already matching — the pinned
+        // header then holds dead still instead of hopping after the switch.
+        onPageScrollStateChanged={(e) => { if (e.nativeEvent.pageScrollState === 'dragging') pinOthersTo(activeTab); }}
+        offscreenPageLimit={TAB_KEYS.length}
+      >
+        {orderedKeys.map((key) => {
           const refresh = (
             <RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); setup().catch(() => { setLoading(false); setRefreshing(false); }); }} tintColor={tabAccent} colors={[tabAccent]} progressViewOffset={overlayH} />
           );
           return (
-            <View key={key} style={key === activeTab ? styles.pager : styles.pageHidden}>
+            <View key={key} style={styles.pagerPage} collapsable={false}>
               {key === 'playlists' || key === 'music' ? (
                 <Reanimated.ScrollView
+                  ref={setTabRef(key)}
                   showsVerticalScrollIndicator={false}
                   contentContainerStyle={[styles.pageContent, { paddingTop: overlayH }]}
                   onScroll={onScrollForTab(key)}
@@ -1164,7 +1227,7 @@ export default function PublicProfileScreen() {
             </View>
           );
         })}
-      </Animated.View>
+      </PagerView>
       </View>
     </View>
   );
@@ -1259,13 +1322,18 @@ const makeStyles = (colors: ThemePalette) => StyleSheet.create({
   tabsRow: { flexDirection: 'row', marginTop: SPACING.md, borderBottomWidth: 0.5, borderBottomColor: colors.border },
   tab: { flex: 1, paddingVertical: SPACING.sm + 2, alignItems: 'center' },
   activeTab: { borderBottomWidth: 2, borderBottomColor: colors.primary },
-  tabText: { color: colors.textSecondary, fontSize: 13, fontWeight: '500' },
+  // One weight for every tab (no 500→700 flip to snap mid-swipe); the accent
+  // colour + sliding underline carry the active state, animated off pagerScrollX.
+  tabText: { color: colors.textSecondary, fontSize: 13, fontWeight: '600' },
   activeTabText: { color: colors.text, fontWeight: '700' },
+  tabUnderline: { position: 'absolute', left: 0, bottom: -0.5, height: 2, borderRadius: 1 },
 
+  // The pager fills the body; it lays its pages out side by side and owns the
+  // horizontal swipe natively. Each page is a full-size flex child (PagerView
+  // sizes them to its own width), so every grid gets the same bounded box it had
+  // as a flex:1 page, and offscreenPageLimit keeps them all mounted.
   pager: { flex: 1 },
-  // Off-tab pages stay MOUNTED but invisible — flipping display is what makes
-  // a sub-tab step instant (no grid mount mid-swipe).
-  pageHidden: { display: 'none' },
+  pagerPage: { flex: 1 },
   pageContent: { paddingBottom: SPACING.xxl + 60 },
 
   // ── Album shelf ─────────────────────────────────────────────────────────────

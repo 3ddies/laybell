@@ -17,6 +17,8 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { useCallback, useEffect, useMemo, useState, useRef, type ReactElement } from 'react';
 import { FlashList } from '@shopify/flash-list';
+import Reanimated, { useSharedValue, useAnimatedStyle, withTiming, Easing as ReaEasing } from 'react-native-reanimated';
+import { useScrollAwayHeader } from '../../hooks/useScrollAwayHeader';
 import { orderProfileTabs, tabContent } from '../../lib/profileTabOrder';
 import { supabase } from '../../lib/supabase';
 import { tabTick } from '../../lib/haptics';
@@ -99,7 +101,10 @@ const GRID_HEADER = { id: '__header', __header: true };
 const PROFILE_HEADER = { id: '__profile', __profileHeader: true };
 const EMPTY_ROW = { id: '__empty', __empty: true };
 const gridKey = (item: any) => item.id;
-const gridItemType = (item: any) => (item.__profileHeader ? 'profileHeader' : item.__header ? 'header' : item.__empty ? 'empty' : 'tile');
+const gridItemType = (item: any) => (item.__header ? 'header' : item.__empty ? 'empty' : 'tile');
+// FlashList wrapped as a Reanimated component so the pinned header's UI-thread
+// scroll handler can attach to the grids (same as the visited-profile screen).
+const AnimatedFlashList = Reanimated.createAnimatedComponent(FlashList);
 const spanGridHeader = (layout: { span?: number }, item: any) => { if (item.__profileHeader || item.__header || item.__empty) layout.span = 3; };
 
 
@@ -330,38 +335,60 @@ export default function ProfileScreen() {
   const [tabsContentW, setTabsContentW] = useState(0);
   const tabsFit = tabsViewportW > 0 && tabsContentW > 0 && tabsContentW <= tabsViewportW;
 
-  // Slide the incoming sub-tab in from the travel direction (Music-pill style).
-  const tabAnimX = useRef(new Animated.Value(0)).current;
-  // Tracked by KEY, not index: the order can change under us when content
-  // loads, and an index-based check would read that as a tab switch and fire a
-  // spurious slide on a tab the user never touched.
-  const prevTabKeyRef = useRef(activeTab);
-  const pendingSlideRef = useRef(false);
-  // The start offset is seeded DURING RENDER (repo convention, same as the
-  // FlashList recycling guards), not in an effect. Hidden pages use
-  // display:none, so Yoga never lays out their subtree — flipping one visible
-  // lays it out fresh. Seeding in an effect meant the commit that revealed the
-  // page painted it AT REST (translateX still 0 from the previous slide) with
-  // its grid mid-layout, and only the NEXT frame jumped it off-screen to begin
-  // the slide: the brief flash of a half-built grid. Seeding here puts the page
-  // off-screen in the very same frame it becomes visible, so the fresh layout
-  // happens out of sight and the slide reveals a settled page.
-  if (prevTabKeyRef.current !== activeTab) {
-    const prevIdx = orderedKeys.indexOf(prevTabKeyRef.current);
-    const dir = prevIdx < 0 || orderedKeys.indexOf(activeTab) > prevIdx ? 1 : -1;
-    prevTabKeyRef.current = activeTab;
-    // A slide already in flight drives toward 0 on its own clock; stop it or it
-    // fights the new seed and lands early.
-    tabAnimX.stopAnimation();
-    tabAnimX.setValue(dir * SCREEN_W);
-    pendingSlideRef.current = true;
-  }
+  // Active-tab underline that GLIDES to the tapped/stepped tab, instead of the
+  // pill snapping between them. It's driven (not finger-linked): this profile is
+  // woven into the app's main-tab swipe, so it can't host a sub-tab pager the way
+  // a pushed profile can — the underline eases on each switch instead. Tabs are
+  // variable width (icon + label, and the row scrolls when five don't fit), so we
+  // measure each tab's box and ease the underline's x + width to the active one.
+  // The underline lives inside the scrolling row, so it tracks in content space
+  // and needs no scroll-offset maths.
+  const tabLayouts = useRef<Record<string, { x: number; w: number }>>({});
+  const underlineX = useRef(new Animated.Value(0)).current;
+  const underlineW = useRef(new Animated.Value(0)).current;
+  const onTabLayout = (key: string) => (e: any) => {
+    const { x, width } = e.nativeEvent.layout;
+    tabLayouts.current[key] = { x, w: width };
+    // Snap on first measure and on any reflow (tab set / fit change) so it starts
+    // and stays correct; a user switch animates via the effect below.
+    if (key === activeTab) { underlineX.setValue(x); underlineW.setValue(width); }
+  };
   useEffect(() => {
-    if (!pendingSlideRef.current) return;
-    pendingSlideRef.current = false;
-    Animated.timing(tabAnimX, { toValue: 0, duration: 240, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const L = tabLayouts.current[activeTab];
+    if (!L) return; // not measured yet — onTabLayout snaps it when it lands
+    Animated.parallel([
+      Animated.timing(underlineX, { toValue: L.x, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: false }),
+      Animated.timing(underlineW, { toValue: L.w, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: false }),
+    ]).start();
   }, [activeTab]);
+
+  // Sub-tab content: the profile card is a PINNED layer on top (scroll-away via
+  // useScrollAwayHeader) and the grids SLIDE under it on a switch — the exact
+  // structure the visited-profile screen uses, where the slide works. The card is
+  // no longer row-0 of each list, so sliding the grids never scrambles it. It's a
+  // DRIVEN slide (eased on each switch, not finger-tracked): this profile is woven
+  // into the app's main-tab swipe and can't host a sub-tab pager that would fight
+  // it, so the fling-stepper still picks the tab and the strip eases to it. The
+  // hook's on-switch sync pins the header's position so only the grid changes.
+  const { onScrollForTab, onOverlayLayout, overlayH, headerStyle, setTabRef } = useScrollAwayHeader(TAB_KEYS, activeTab);
+  const [pagerW, setPagerW] = useState(() => Dimensions.get('window').width);
+  const slideX = useSharedValue(0);
+  const slideStyle = useAnimatedStyle(() => ({ transform: [{ translateX: slideX.value }] }));
+  const slideIndex = Math.max(0, orderedKeys.indexOf(activeTab));
+  const slideReadyRef = useRef(false);
+  const prevSlideTabRef = useRef(activeTab);
+  useEffect(() => {
+    const target = -slideIndex * pagerW;
+    const tabChanged = prevSlideTabRef.current !== activeTab;
+    prevSlideTabRef.current = activeTab;
+    // Ease only on a real switch; snap on first layout / width / reorder changes.
+    if (tabChanged && slideReadyRef.current) {
+      slideX.value = withTiming(target, { duration: 300, easing: ReaEasing.out(ReaEasing.cubic) });
+    } else {
+      slideX.value = target;
+    }
+    slideReadyRef.current = true;
+  }, [activeTab, slideIndex, pagerW]);
 
   // While a finger is on ANY horizontal rail inside the page — the tabs pill
   // row, the albums shelf — the page responder stands down so the rail scrolls
@@ -1010,17 +1037,19 @@ export default function ProfileScreen() {
     const header = renderGridHeader(key);
     // Empty message only when there's genuinely nothing — not when a films shelf
     // or checklist header is the content (mirrors the old ListEmptyComponent).
-    const rows = [PROFILE_HEADER, ...(header ? [GRID_HEADER] : []), ...(data.length ? data : header ? [] : [EMPTY_ROW])];
-    const first = 1 + (header ? 1 : 0);
+    // The profile card is no longer row-0 (it's the pinned overlay now); the grid
+    // just reserves its height with paddingTop so the first tiles clear it.
+    const rows = [...(header ? [GRID_HEADER] : []), ...(data.length ? data : header ? [] : [EMPTY_ROW])];
+    const first = header ? 1 : 0;
     const geo = inset ? GRID_INSET : GRID_BLEED;
     return (
-      <FlashList
+      <AnimatedFlashList
         data={rows}
         numColumns={3}
         keyExtractor={gridKey}
         getItemType={gridItemType}
         overrideItemLayout={spanGridHeader}
-        renderItem={({ item, index }: { item: any; index: number }) => (item.__profileHeader ? renderProfileHeader() : item.__header ? header : item.__empty ? renderGridEmpty(key) : (
+        renderItem={({ item, index }: { item: any; index: number }) => (item.__header ? header : item.__empty ? renderGridEmpty(key) : (
           <ProfileGridTile
             post={item}
             tabKey={key}
@@ -1031,8 +1060,11 @@ export default function ProfileScreen() {
             onLongPress={onGridLongPress}
           />
         ))}
-        contentContainerStyle={styles.pageContent}
+        contentContainerStyle={[styles.pageContent, { paddingTop: overlayH }]}
         showsVerticalScrollIndicator={false}
+        ref={setTabRef(key)}
+        onScroll={onScrollForTab(key)}
+        scrollEventThrottle={16}
         refreshControl={refreshControl}
         // Behave like the ScrollView this replaced: nothing anchors when the
         // first row or the posts above the screen change.
@@ -1220,22 +1252,28 @@ export default function ProfileScreen() {
           {orderedTabs.map((tab) => (
             <TouchableOpacity
               key={tab.key}
-              style={[styles.tab, tabsFit && styles.tabFit, activeTab === tab.key && activeTabDyn]}
+              style={[styles.tab, tabsFit && styles.tabFit]}
               onPress={() => setActiveTab(tab.key)}
+              onLayout={onTabLayout(tab.key)}
             >
               <Ionicons
                 name={activeTab === tab.key ? tab.icon.replace('-outline', '') as any : tab.icon as any}
                 size={16}
-                color={activeTab === tab.key ? activeContent : inactiveTabTint}
+                color={activeTab === tab.key ? tabAccent : inactiveTabTint}
               />
               <Text style={[
                 styles.tabText,
-                activeTab === tab.key ? { color: activeContent, fontWeight: '700' } : { color: inactiveTabTint },
+                activeTab === tab.key ? { color: tabAccent, fontWeight: '700' } : { color: inactiveTabTint },
               ]}>
                 {t(`profile.tab.${tab.key}`)}
               </Text>
             </TouchableOpacity>
           ))}
+          {/* Gliding underline — eased to the active tab's measured box. */}
+          <Animated.View
+            pointerEvents="none"
+            style={[styles.tabUnderline, { backgroundColor: tabAccent, width: underlineW, transform: [{ translateX: underlineX }] }]}
+          />
         </View>
       </GuardedRail>
     </View>
@@ -1318,38 +1356,45 @@ export default function ProfileScreen() {
         currentAvatar={avatarUrl ?? null}
       />
 
-      {/* The profile card (renderProfileHeader) is the first row/child of every
-          tab's list, so it scrolls with the content natively. overflow:hidden
-          clips the sliding pager at the nav bar. */}
-      <View style={styles.body}>
+      {/* Pinned header on top (scroll-away via useScrollAwayHeader) with the grids
+          SLIDING under it — the visited-profile structure, where the slide works.
+          box-none lets a drag on the card's empty areas pass through to scroll the
+          grid beneath (so the card is still a scroll handle), while its buttons and
+          tabs stay tappable. body overflow:hidden clips both at the nav bar; pagerW
+          is measured so each page in the strip is exactly one screen wide. */}
+      <View
+        style={styles.body}
+        onLayout={(e) => { const w = e.nativeEvent.layout.width; if (w > 0 && Math.abs(w - pagerW) > 0.5) setPagerW(w); }}
+      >
+        <Reanimated.View onLayout={onOverlayLayout} style={[styles.headerOverlay, headerStyle]} pointerEvents="box-none">
+          {renderProfileHeader()}
+        </Reanimated.View>
 
-      {/* Sub-tab pages — ALL stay mounted; switching just flips visibility, so
-          a step never pays a grid-mount cost mid-swipe (that mount was what
-          made non-Posts swipes feel slow). The visible page slides in from the
-          travel direction (same pattern as the Music pills). */}
-      <Animated.View style={[styles.pager, { transform: [{ translateX: tabAnimX }] }]}>
-        {TAB_KEYS.map((key) => {
-          const refresh = (
-            <RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchProfile().catch(() => { setLoading(false); setRefreshing(false); }); }} tintColor={tabAccent} colors={[tabAccent]} />
-          );
-          return (
-            <View key={key} style={key === activeTab ? styles.pager : styles.pageHidden}>
-              {key === 'playlists' || key === 'music' ? (
-                <ScrollView
-                  showsVerticalScrollIndicator={false}
-                  contentContainerStyle={styles.pageContent}
-                  refreshControl={refresh}
-                >
-                  {/* Only the visible tab renders the card (a hidden ScrollView still
-                      mounts its children), so there's one header shell at a time. */}
-                  {key === activeTab && renderProfileHeader()}
-                  {key === 'playlists' ? renderPlaylists() : renderMusicList(dataForTab('music'))}
-                </ScrollView>
-              ) : renderGridPage(key, refresh)}
-            </View>
-          );
-        })}
-      </Animated.View>
+        {/* Grids: all mounted, placed side by side; the strip translates so the
+            active one sits in view and eases across on a switch. */}
+        <Reanimated.View style={[styles.strip, slideStyle]}>
+          {orderedKeys.map((key, i) => {
+            const refresh = (
+              <RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchProfile().catch(() => { setLoading(false); setRefreshing(false); }); }} tintColor={tabAccent} colors={[tabAccent]} progressViewOffset={overlayH} />
+            );
+            return (
+              <View key={key} pointerEvents={key === activeTab ? 'auto' : 'none'} style={[styles.page, { left: i * pagerW, width: pagerW }]}>
+                {key === 'playlists' || key === 'music' ? (
+                  <Reanimated.ScrollView
+                    ref={setTabRef(key)}
+                    onScroll={onScrollForTab(key)}
+                    scrollEventThrottle={16}
+                    showsVerticalScrollIndicator={false}
+                    contentContainerStyle={[styles.pageContent, { paddingTop: overlayH }]}
+                    refreshControl={refresh}
+                  >
+                    {key === 'playlists' ? renderPlaylists() : renderMusicList(dataForTab('music'))}
+                  </Reanimated.ScrollView>
+                ) : renderGridPage(key, refresh)}
+              </View>
+            );
+          })}
+        </Reanimated.View>
       </View>
       {/* Page Health — a private slide-out side meter (right edge, at the shop slot).
           Collapsed via the root's passive onTouchStart, so a scroll/swipe dismisses it
@@ -1361,8 +1406,17 @@ export default function ProfileScreen() {
 
 const makeStyles = (colors: ThemePalette) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
-  // Clips the horizontally-sliding pager at the nav bar on a sub-tab switch.
+  // Clips the horizontally-sliding grids at the nav bar on a sub-tab switch, and
+  // clips the pinned header when it scrolls up.
   body: { flex: 1, overflow: 'hidden' },
+  // The pinned profile card + tab strip — one absolute layer above the grids,
+  // translated up as the active grid scrolls (useScrollAwayHeader).
+  headerOverlay: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 2, backgroundColor: colors.background },
+  // The strip fills the body; each grid is placed at its own column (left = index
+  // × viewport, width = viewport) and stays mounted at full size, so none repaints
+  // on reveal. top/bottom:0 give each grid the body's full height.
+  strip: { flex: 1 },
+  page: { position: 'absolute', top: 0, bottom: 0 },
   profileCard: { backgroundColor: colors.background },
   loadingContainer: { flex: 1, backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center' },
 
@@ -1491,11 +1545,20 @@ const makeStyles = (colors: ThemePalette) => StyleSheet.create({
   activeTab: { backgroundColor: colors.primary + '18', borderColor: colors.primary + '3A' },
   tabText: { color: colors.textTertiary, fontSize: 12, fontWeight: '600' },
   activeTabText: { color: colors.primary, fontWeight: '700' },
+  tabUnderline: { position: 'absolute', left: 0, bottom: 0, height: 2.5, borderRadius: 1.5 },
 
   pager: { flex: 1 },
-  // Off-tab pages stay MOUNTED but invisible — flipping display is what makes
-  // a sub-tab step instant (no grid mount mid-swipe).
-  pageHidden: { display: 'none' },
+  // Off-tab pages stay MOUNTED and LAID OUT (not display:none) — stacked behind
+  // the active page, invisible and non-interactive, at the SAME full size. Keeping
+  // the size constant is what stops the FlashList inside from dropping and
+  // re-rendering its cells on reveal: display:none gave a hidden page zero size,
+  // so revealing it re-laid-out the grid from scratch — the blank→refresh flash
+  // when switching sub-tabs. (The slide still works: it animates this container's
+  // translateX, independent of how off-tab pages are hidden.)
+  pageHidden: {
+    position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+    opacity: 0, zIndex: -1,
+  },
   pageContent: { paddingBottom: SPACING.xxl + 80 },
 
   // ── Album shelf ─────────────────────────────────────────────────────────────

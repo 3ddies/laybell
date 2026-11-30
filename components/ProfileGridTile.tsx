@@ -64,6 +64,12 @@ function ProfileGridTile({ post, tabKey, col, geo, spotlighted, onPress, onLongP
           { width: geo.size, height: geo.size, marginLeft: geo.offsets[col] ?? 0 },
           geo.radius ? { borderRadius: geo.radius, overflow: 'hidden' } : null,
         ]}
+        // Hold the press-dim back briefly so it only fires on a real tap, not when
+        // a finger is starting a horizontal tab swipe on top of a tile. A swipe
+        // moves past the slop within this window and the press is cancelled before
+        // it ever shows; a tap (even a quick one) still flashes. Same idea as a
+        // native list cell's delaysContentTouches.
+        delayPressIn={90}
         onPress={() => onPress(post, tabKey, nodeRef.current)}
         onLongPress={onLongPress ? () => onLongPress(post, tabKey) : undefined}
       >
