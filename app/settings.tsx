@@ -16,6 +16,7 @@ import { useTheme, useThemedStyles } from '../contexts/ThemeContext';
 import { useTranslation } from '../contexts/LanguageContext';
 import { formatBytes } from '../lib/format';
 import { fetchWalletBalance } from '../lib/wallet';
+import { JOBS_ENABLED } from '../lib/featureFlags';
 import { resetAllCoachmarks } from '../lib/coachmarks';
 import { fmtCents } from '../lib/donations';
 import { LANGUAGES } from '../lib/i18n';
@@ -501,6 +502,14 @@ export default function SettingsScreen() {
       subtitle: t('account.creditsSub'),
       onPress: () => router.push('/credits'),
     },
+    // Laybell Jobs — gated by JOBS_ENABLED so the whole feature can be pulled
+    // from one flag (lib/featureFlags.ts). English-only while in development.
+    ...(JOBS_ENABLED ? [{
+      icon: 'briefcase-outline' as const,
+      label: 'Laybell Jobs',
+      subtitle: 'Earn by taking tasks',
+      onPress: () => router.push('/jobs'),
+    }] : []),
   ];
 
   const creatorItems: SectionItem[] = [
