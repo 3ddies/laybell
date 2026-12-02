@@ -77,6 +77,9 @@ import { openAdCta } from '../../contexts/AdCtaContext';
 import { useProfile } from '../../contexts/ProfileContext';
 import { fetchSpotlightedPostIds } from '../../lib/spotlight';
 import { ReelSkeleton } from '../../components/Skeleton';
+import SocialProofBubble from '../../components/SocialProofBubble';
+import { fetchSocialProof, loadDismissed, addDismissed, type PostProof, type ProofActor } from '../../lib/socialProof';
+import SocialReplySheet, { type ReplyTarget } from '../../components/SocialReplySheet';
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get('window');
 
@@ -107,6 +110,8 @@ type ReelPageApi = {
   openComments: (item: any) => void;
   openLikes: (item: any) => void;
   showOptionsFor: (item: any) => void;
+  replyProof: (actor: ProofActor, item: any) => void;
+  dismissProof: (item: any) => void;
   openProfile: (userId: string) => void;
   dismiss: () => void;
   toggleCapExpanded: () => void;
@@ -127,10 +132,10 @@ type ReelPageApi = {
 // props actually changed — never the whole mounted window. (Same treatment the
 // home feed got; reels had the identical re-render-burst failure mode.)
 const ReelControls = memo(function ReelControls({
-  item, isLiked, isSaved, spotlight, railBottom, metaBottom, railRight = SPACING.sm, compact = false, expandable = false, capExpanded = false, api,
+  item, isLiked, isSaved, spotlight, railBottom, metaBottom, railRight = SPACING.sm, compact = false, expandable = false, capExpanded = false, proofData, api,
 }: {
   item: any; isLiked: boolean; isSaved: boolean; spotlight: boolean;
-  railBottom: number; metaBottom: number; railRight?: number; compact?: boolean; expandable?: boolean; capExpanded?: boolean; api: ReelPageApi;
+  railBottom: number; metaBottom: number; railRight?: number; compact?: boolean; expandable?: boolean; capExpanded?: boolean; proofData?: PostProof; api: ReelPageApi;
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -186,6 +191,22 @@ const ReelControls = memo(function ReelControls({
           <Ionicons name="ellipsis-horizontal" size={28} color="#fff" />
         </TouchableOpacity>
       </View>
+
+      {/* Social-proof bubble — bottom-right, just under the 3-dots. VERTICAL reels
+          only: gated off the horizontal Laybell TV overlay via !compact. */}
+      {!compact && proofData && proofData.actors.length > 0 && (
+        <View style={[styles.reelProof, { bottom: railBottom - 50, right: railRight }]} pointerEvents="box-none">
+          <SocialProofBubble
+            key={`${item.id}:${proofData.actors[0].id}`}
+            actors={proofData.actors}
+            total={proofData.total}
+            size={36}
+            onReply={(actor) => api.replyProof(actor, item)}
+            onDismiss={() => api.dismissProof(item)}
+            onExpand={() => api.openLikes(item)}
+          />
+        </View>
+      )}
 
       {/* Author + caption */}
       <View style={[styles.meta, { bottom: metaBottom }]} onStartShouldSetResponder={absorb}>
@@ -273,10 +294,10 @@ const ReelControls = memo(function ReelControls({
 const filmAdState = new Map<string, { watchMs: number; lastPosMs: number; fired: number; thresholds: number[] }>();
 
 const ReelPage = memo(function ReelPage({
-  item, active, playing, showPaused, zoomed, isLiked, isSaved, spotlight, insetsBottom, insetsTop, mountPlayer, api,
+  item, active, playing, showPaused, zoomed, isLiked, isSaved, spotlight, insetsBottom, insetsTop, mountPlayer, proofData, api,
 }: {
   item: any; active: boolean; playing: boolean; showPaused: boolean; zoomed: boolean;
-  isLiked: boolean; isSaved: boolean; spotlight: boolean; insetsBottom: number; insetsTop: number; mountPlayer: boolean; api: ReelPageApi;
+  isLiked: boolean; isSaved: boolean; spotlight: boolean; insetsBottom: number; insetsTop: number; mountPlayer: boolean; proofData?: PostProof; api: ReelPageApi;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
@@ -556,6 +577,7 @@ const ReelPage = memo(function ReelPage({
         spotlight={spotlight}
         railBottom={insetsBottom + 90}
         metaBottom={insetsBottom + 24}
+        proofData={proofData}
         api={api}
       />
 
@@ -677,6 +699,32 @@ export default function ReelScreen() {
   }, [filterOpen, menuAnim]);
   const [loading, setLoading] = useState(!seed);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  // Social-proof bubbles on vertical reels (lib/socialProof) + the inline reply bar.
+  const [proofByPost, setProofByPost] = useState<Map<string, PostProof>>(new Map());
+  const [dismissedProof, setDismissedProof] = useState<Set<string>>(new Set());
+  const proofFetched = useRef<Set<string>>(new Set());
+  const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
+  useEffect(() => { loadDismissed().then(setDismissedProof).catch(() => {}); }, []);
+  useEffect(() => {
+    const uid = currentUserId;
+    if (!uid) return;
+    const ids: string[] = [];
+    for (const p of posts) {
+      if ((p as any).__ad || !p.id) continue;
+      if (proofFetched.current.has(p.id)) continue;
+      ids.push(p.id);
+    }
+    if (ids.length === 0) return;
+    ids.forEach((id) => proofFetched.current.add(id));
+    let alive = true;
+    fetchSocialProof(uid, ids)
+      .then((map) => {
+        if (!alive || map.size === 0) return;
+        setProofByPost((prev) => { const next = new Map(prev); for (const [k, v] of map) next.set(k, v); return next; });
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [posts, currentUserId]);
   const [liked, setLiked] = useState<Set<string>>(new Set());
   const [saved, setSaved] = useState<Set<string>>(new Set());
   const [visibleId, setVisibleId] = useState<string | null>(seed?.id ?? null);
@@ -1806,6 +1854,16 @@ export default function ReelScreen() {
       onBlocked: () => setPosts((prev) => prev.filter((p) => p.user_id !== item.user_id)),
     }),
     openProfile: (userId: string) => router.push(`/profile/${userId}`),
+    // Tap a social-proof face → open the inline reply bar (stay on the reel).
+    replyProof: (actor: ProofActor, item: any) => {
+      if ((myProfile as any)?.hidden) return; // hidden accounts can't DM
+      setReplyTarget({ actor, postId: item.id, liked: liked.has(item.id) });
+    },
+    // Swipe a bubble away → remember it so it stays gone.
+    dismissProof: (item: any) => {
+      setDismissedProof((prev) => { const n = new Set(prev); n.add(item.id); return n; });
+      addDismissed(item.id);
+    },
     dismiss,
     toggleCapExpanded: () => setCapExpanded((v) => !v),
     onZoomChange,
@@ -1850,6 +1908,8 @@ export default function ReelScreen() {
     openComments: (i) => pageImplRef.current.openComments(i),
     openLikes: (i) => pageImplRef.current.openLikes(i),
     showOptionsFor: (i) => pageImplRef.current.showOptionsFor(i),
+    replyProof: (a, i) => pageImplRef.current.replyProof(a, i),
+    dismissProof: (i) => pageImplRef.current.dismissProof(i),
     openProfile: (u) => pageImplRef.current.openProfile(u),
     dismiss: () => pageImplRef.current.dismiss(),
     toggleCapExpanded: () => pageImplRef.current.toggleCapExpanded(),
@@ -1916,6 +1976,7 @@ export default function ReelScreen() {
         insetsBottom={insets.bottom}
         insetsTop={insets.top}
         mountPlayer={settledId === item.id || lingerId === item.id || warmNextId === item.id}
+        proofData={dismissedProof.has(item.id) ? undefined : proofByPost.get(item.id)}
         api={pageApi}
       />
     );
@@ -2278,6 +2339,15 @@ export default function ReelScreen() {
             onClose={() => setCommentsFor(null)}
           />
 
+          {/* Inline reply sheet for the social-proof bubble (stays on the reel). */}
+          <SocialReplySheet
+            target={replyTarget}
+            currentUserId={currentUserId}
+            onClose={() => setReplyTarget(null)}
+            context="reel"
+            onToggleLike={(postId) => { const it = postsRef.current.find((p: any) => p.id === postId); if (it) toggleLike(it); }}
+          />
+
           {/* Share + 3-dot sheets, hosted here so they appear over this modal route */}
           {sheets}
         </View>
@@ -2292,6 +2362,9 @@ const makeStyles = (colors: ThemePalette) => StyleSheet.create({
   slideshowReel: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
   root: { flex: 1 },
   container: { ...StyleSheet.absoluteFillObject, backgroundColor: '#000' },
+
+  // Social-proof bubble anchor (bottom-right, under the 3-dots).
+  reelProof: { position: 'absolute' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   empty: { color: colors.textSecondary, fontSize: 15 },
 

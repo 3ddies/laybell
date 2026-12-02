@@ -77,7 +77,7 @@ export default function ChatScreen() {
   const { profile: myProfile } = useProfile();
   const linkGuard = useLinkGuard();
   const styles = useThemedStyles(makeStyles);
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, sharedPost } = useLocalSearchParams<{ id: string; sharedPost?: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const otherOnline = useIsOnline(id); // green dot in the header when they're active now
@@ -182,6 +182,11 @@ export default function ChatScreen() {
   const [attaching, setAttaching] = useState(false);
   const [viewerUrl, setViewerUrl] = useState<string | null>(null);
   const [newMessage, setNewMessage] = useState('');
+  // A post staged as a reply — opened from a feed "social proof" bubble
+  // (?sharedPost=<id>). It shows above the composer and is sent as its own card
+  // message, then whatever you type, so the thread reads post-then-reply.
+  const [stagedPost, setStagedPost] = useState<string | null>(null);
+  useEffect(() => { if (sharedPost) setStagedPost(String(sharedPost)); }, [sharedPost]);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
@@ -496,7 +501,7 @@ export default function ChatScreen() {
   }
 
   async function sendMessage() {
-    if ((!newMessage.trim() && !pendingAttachment) || !currentUserId || sending) return;
+    if ((!newMessage.trim() && !pendingAttachment && !stagedPost) || !currentUserId || sending) return;
     // Hidden accounts browse/listen only — no DMs while invisible.
     if ((myProfile as any)?.hidden) {
       Alert.alert(t('messages.hiddenTitle'), t('messages.hiddenBody'));
@@ -511,36 +516,48 @@ export default function ChatScreen() {
       return;
     }
     setSending(true);
-    // An attachment carries an optional caption; otherwise it's plain text.
     const prevText = newMessage;
     const prevAttachment = pendingAttachment;
-    const body = pendingAttachment ? attachmentBody(pendingAttachment, newMessage.trim()) : newMessage.trim();
+    const prevStaged = stagedPost;
+    // What to send, in order: the staged post first (a bare post link, which the
+    // thread renders as a rich card), then the typed text / attachment. Either
+    // half may be absent — a bubble reply with no text just sends the card.
+    const bodies: string[] = [];
+    if (stagedPost) bodies.push(`https://laybell.app/post/${stagedPost}`);
+    const textBody = pendingAttachment ? attachmentBody(pendingAttachment, newMessage.trim()) : newMessage.trim();
+    if (textBody) bodies.push(textBody);
     setNewMessage('');
     setPendingAttachment(null);
-    const { data, error } = await supabase.from('messages')
-      .insert({ sender_id: currentUserId, receiver_id: id, body })
-      .select().single();
-    if (!error && data) {
+    setStagedPost(null);
+    let anyOk = false;
+    let firstErr: any = null;
+    for (const body of bodies) {
+      const { data, error } = await supabase.from('messages')
+        .insert({ sender_id: currentUserId, receiver_id: id, body })
+        .select().single();
+      if (!error && data) { anyOk = true; setMessages(prev => [...prev, data]); }
+      else if (!firstErr) firstErr = error;
+    }
+    if (anyOk) {
       impactLight(); // soft confirming tap on a sent message
-      setMessages(prev => [...prev, data]);
-      // You always follow your own sent message. Offset 0 is the bottom on an
-      // inverted list, and this is a no-op unless they had scrolled up — the
-      // sent message lands at the bottom on its own.
+      // Offset 0 is the bottom on an inverted list — a no-op unless they'd
+      // scrolled up; the sent message lands at the bottom on its own.
       flatListRef.current?.scrollToOffset({ offset: 0, animated: true });
       // Notify recipient — only on first message of session to avoid spam
       if (messages.filter(m => m.sender_id === currentUserId).length === 0) {
         createNotification({ userId: String(id), actorId: currentUserId, type: 'message' });
       }
     } else {
-      // Send failed — restore the typed text and staged attachment so nothing
-      // the user wrote is silently dropped.
+      // Send failed — restore everything so nothing the user staged or wrote is
+      // silently dropped.
       setNewMessage(prevText);
       setPendingAttachment(prevAttachment);
+      setStagedPost(prevStaged);
       // The minor-safety policy (supabase/sql/minor_safety.sql) rejects a first
       // DM to an under-18 who doesn't follow you. That surfaces as a generic RLS
       // violation, so translate it rather than leaving the sender staring at a
       // failed send with no reason.
-      if (/row-level security|violates row/i.test(error?.message ?? '')) {
+      if (/row-level security|violates row/i.test(firstErr?.message ?? '')) {
         Alert.alert(t('messages.cannotMessageTitle'), t('messages.cannotMessageBody'));
       }
     }
@@ -845,6 +862,19 @@ export default function ChatScreen() {
       </KeyboardAvoidingView>
 
       <Reanimated.View style={[styles.inputBarWrap, barSlide]}>
+      {stagedPost && (
+        // The post you're replying to (from a feed social-proof bubble), shown as
+        // a compact card above the composer with an ✕ to drop it.
+        <View style={styles.attachPreviewRow}>
+          <View style={styles.stagedPostWrap}>
+            <SharedPostCard postId={stagedPost} />
+            <TouchableOpacity style={styles.attachRemove} onPress={() => setStagedPost(null)} hitSlop={8}
+              accessibilityRole="button" accessibilityLabel={t('a11y.clear')}>
+              <Ionicons name="close-circle" size={22} color={colors.text} />
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
       {pendingAttachment && (
         // Full-width row is a keyboard-dismiss zone; the box hugs the GIF only, so
         // tapping the space beside it exits typing rather than doing nothing.
@@ -884,12 +914,12 @@ export default function ChatScreen() {
         <TouchableOpacity
           activeOpacity={0.85}
           onPress={sendMessage}
-          disabled={(!newMessage.trim() && !pendingAttachment) || sending}
-          style={(!newMessage.trim() && !pendingAttachment) && styles.sendBtnDisabled}
+          disabled={(!newMessage.trim() && !pendingAttachment && !stagedPost) || sending}
+          style={(!newMessage.trim() && !pendingAttachment && !stagedPost) && styles.sendBtnDisabled}
           accessibilityRole="button"
           accessibilityLabel={t('a11y.send')}
           accessibilityState={{
-            disabled: (!newMessage.trim() && !pendingAttachment) || sending,
+            disabled: (!newMessage.trim() && !pendingAttachment && !stagedPost) || sending,
             busy: sending,
           }}
         >
@@ -1147,6 +1177,7 @@ const makeStyles = (colors: ThemePalette) => StyleSheet.create({
   // Staged attachment preview above the compose bar.
   attachPreviewRow: { flexDirection: 'row', paddingHorizontal: SPACING.md, paddingBottom: SPACING.xs },
   attachPreviewItem: { alignSelf: 'flex-start' }, // hug the GIF; rest of the row dismisses the keyboard
+  stagedPostWrap: { alignSelf: 'flex-start', maxWidth: 260 }, // the replied-to post card above the composer
   attachRemove: { position: 'absolute', top: -6, right: -6, backgroundColor: colors.background, borderRadius: RADIUS.full },
   // Image + GIF buttons on the compose bar.
   attachBtn: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },

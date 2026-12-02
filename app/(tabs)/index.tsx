@@ -214,6 +214,9 @@ import { useDoubleTapLike } from '../../components/DoubleTapLike';
 import MentionText from '../../components/MentionText';
 import TranslatableText from '../../components/TranslatableText';
 import TaggedPeopleButton from '../../components/TaggedPeopleButton';
+import SocialProofBubble from '../../components/SocialProofBubble';
+import { fetchSocialProof, loadDismissed, addDismissed, type ProofActor, type PostProof } from '../../lib/socialProof';
+import SocialReplySheet, { type ReplyTarget } from '../../components/SocialReplySheet';
 import CommunityTag from '../../components/CommunityTag';
 import RotatingCaption from '../../components/RotatingCaption';
 import { isFilm } from '../../lib/tv';
@@ -310,6 +313,12 @@ type PostCardProps = {
   /** Raised while a pinch is live on this card's photo, so the feed can stop
    *  scrolling underneath the gesture. */
   onMediaZoom?: (zooming: boolean) => void;
+  /** People you follow who liked/reposted this — the IG-style social-proof bubble. */
+  proofData?: PostProof;
+  /** Tap the bubble → open a reply (a DM with this post attached). */
+  onReplyProof: (actor: ProofActor, item: Post) => void;
+  /** Swipe the bubble away → stop showing it for this post. */
+  onDismissProof: (item: Post) => void;
   /** Just-posted celebration overlay (confetti + View/Share), drawn over this card's
    *  video. Set only on the freshly-pinned post; undefined on every other card. */
   celebration?: ReactNode;
@@ -349,7 +358,7 @@ function songSquareArtist(item: Post): string | null {
 
 const PostCard = memo(function PostCard({
   item, isOwn, isLiked, isSaved, audioActive, songSquare, videoMuted, songMuted,
-  onProfile, onProfileId, onOptions, onOpenPost, onOpenReel, onComments, onLikesPress, onPlayTrack, onExpandTrack, onToggleMuted, onToggleSongMute, onLike, onSave, onShare, onSlideAudioActive, onMediaZoom, celebration,
+  onProfile, onProfileId, onOptions, onOpenPost, onOpenReel, onComments, onLikesPress, onPlayTrack, onExpandTrack, onToggleMuted, onToggleSongMute, onLike, onSave, onShare, onSlideAudioActive, onMediaZoom, proofData, onReplyProof, onDismissProof, celebration,
 }: PostCardProps) {
   const { colors, mode } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -446,6 +455,26 @@ const PostCard = memo(function PostCard({
     rotatingTitle && captionEchoesTitle(item.caption, rotatingTitle, item.song_artist)
       ? ''
       : item.caption ?? '';
+
+  // The social-proof bubble (a friend who liked/reposted), overlaid bottom-left on
+  // the media. One bubble — the most recent — matching Instagram and the shot the
+  // owner shared. `hasProof` also lifts the tagged-people chip up so the two never
+  // sit on top of each other.
+  const hasProof = !!(proofData && proofData.actors.length);
+  const proof = hasProof ? (
+    <View style={styles.proofWrap} pointerEvents="box-none">
+      {/* Keyed by post+lead so a recycled cell always gets a FRESH bubble —
+          never one left at opacity 0 / shoved offscreen by a prior swipe. */}
+      <SocialProofBubble
+        key={`${item.id}:${proofData!.actors[0].id}`}
+        actors={proofData!.actors}
+        total={proofData!.total}
+        onReply={(actor) => onReplyProof(actor, item)}
+        onDismiss={() => onDismissProof(item)}
+        onExpand={() => onLikesPress(item)}
+      />
+    </View>
+  ) : null;
 
   return (
     <View style={styles.postCard}>
@@ -563,8 +592,9 @@ const PostCard = memo(function PostCard({
           {!!item.song_id && (
             <SongAttribution songId={item.song_id} title={item.song_title} artist={item.song_artist} artistId={item.song_artist_id} />
           )}
-          <TaggedPeopleButton userIds={item.tagged_user_ids} style={styles.tagBtnOverlay} />
+          <TaggedPeopleButton userIds={item.tagged_user_ids} style={hasProof ? styles.tagBtnOverlayRaised : styles.tagBtnOverlay} />
           {heart}
+          {proof}
         </TouchableOpacity>
       )}
 
@@ -598,8 +628,9 @@ const PostCard = memo(function PostCard({
           {!!item.song_id && (
             <SongAttribution songId={item.song_id} title={item.song_title} artist={item.song_artist} artistId={item.song_artist_id} />
           )}
-          <TaggedPeopleButton userIds={item.tagged_user_ids} style={styles.tagBtnOverlay} />
+          <TaggedPeopleButton userIds={item.tagged_user_ids} style={hasProof ? styles.tagBtnOverlayRaised : styles.tagBtnOverlay} />
           {heart}
+          {proof}
         </View>
       )}
 
@@ -749,6 +780,7 @@ const PostCard = memo(function PostCard({
                 </View>
               ) : null}
               {heart}
+              {proof}
               {/* Just-posted celebration (confetti + View/Share), only on the freshly
                   pinned card — drawn last so it sits over the player. */}
               {celebration}
@@ -781,7 +813,7 @@ const PostCard = memo(function PostCard({
                 (videoPlaybackRef.current.postId === item.id ? videoPlaybackRef.current : null)}
             />
           )}
-          {!celebration && <TaggedPeopleButton userIds={item.tagged_user_ids} style={styles.tagBtnOverlay} />}
+          {!celebration && <TaggedPeopleButton userIds={item.tagged_user_ids} style={hasProof ? styles.tagBtnOverlayRaised : styles.tagBtnOverlay} />}
         </View>
       )}
 
@@ -1004,6 +1036,15 @@ export default function HomeScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  // Social-proof bubbles (lib/socialProof): friends who liked/reposted a post,
+  // which bubbles the viewer has swiped away, and which post ids we've already
+  // looked up (so the feed doesn't re-query on every list change).
+  const [proofByPost, setProofByPost] = useState<Map<string, PostProof>>(new Map());
+  const [dismissedProof, setDismissedProof] = useState<Set<string>>(new Set());
+  const proofFetched = useRef<Set<string>>(new Set());
+  // The inline reply sheet opened by tapping a social-proof face (IG-style — stays
+  // on the feed instead of opening the DM thread).
+  const [replyProofTarget, setReplyProofTarget] = useState<ReplyTarget | null>(null);
   const [likedPosts, setLikedPosts] = useState<Set<string>>(new Set());
   const [seenPostIds, setSeenPostIds] = useState<Set<string>>(new Set());
   const affinityProfile = useRef<UserAffinityProfile>(EMPTY_PROFILE);
@@ -2615,6 +2656,53 @@ export default function HomeScreen() {
     });
   }, []);
 
+  // Load the bubbles the user has already swiped away (persisted across restarts).
+  useEffect(() => { loadDismissed().then(setDismissedProof).catch(() => {}); }, []);
+
+  // Fetch social proof for any real posts we haven't looked up yet, as the feed
+  // fills. One batch per new set of ids; results merge into proofByPost, which —
+  // being a new Map — changes renderPost's identity so the bubbles light up on
+  // their cards (same mechanism the liked/saved sets use).
+  useEffect(() => {
+    const uid = currentUserId;
+    if (!uid) return;
+    const ids: string[] = [];
+    for (const p of posts) {
+      const ap = p as any;
+      if (ap.__ad || ap.__promo || ap.__stories || ap.__pending || ap.__gate || ap.__people) continue;
+      if (!p.id || p.id.startsWith('__')) continue;
+      if (proofFetched.current.has(p.id)) continue;
+      ids.push(p.id);
+    }
+    if (ids.length === 0) return;
+    ids.forEach((id) => proofFetched.current.add(id));
+    let alive = true;
+    fetchSocialProof(uid, ids)
+      .then((map) => {
+        if (!alive || map.size === 0) return;
+        setProofByPost((prev) => {
+          const next = new Map(prev);
+          for (const [k, v] of map) next.set(k, v);
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [posts, currentUserId]);
+
+  // Tap a bubble → open a DM to that person with the post staged as a reply.
+  const onReplyProof = useCallback((actor: ProofActor, item: Post) => {
+    // Open the inline reply sheet right here — do NOT navigate into the DM thread.
+    selection();
+    setReplyProofTarget({ actor, postId: item.id, liked: live.current.likedPosts.has(item.id) });
+  }, []);
+
+  // Swipe a bubble away → remember it so it stays gone on this and future loads.
+  const onDismissProof = useCallback((item: Post) => {
+    setDismissedProof((prev) => { const n = new Set(prev); n.add(item.id); return n; });
+    addDismissed(item.id);
+  }, []);
+
   const renderPost = useCallback(({ item }: { item: Post }) => (
     (item as any).__stories ? <StoriesTray /> :
     (item as any).__pending ? <PendingUploads /> :
@@ -2662,6 +2750,9 @@ export default function HomeScreen() {
           onMediaZoom={onMediaZoom}
           // The just-posted post (pinned at the top) wears the celebration overlay on its
           // real card, so the video autoplays and its song plays like any other post.
+          proofData={dismissedProof.has(item.id) ? undefined : proofByPost.get(item.id)}
+          onReplyProof={onReplyProof}
+          onDismissProof={onDismissProof}
           celebration={celebrateId && item.id === celebrateId
             ? <PostCelebration onView={() => onOpenPost(item)} onShare={() => onShare(item)} />
             : undefined}
@@ -2675,7 +2766,7 @@ export default function HomeScreen() {
   // songSquareIds is a NEW Set whenever the list changes, which is exactly when
   // the square positions can move — so it belongs here. Leaving it out would
   // freeze the pattern at whatever the first load happened to be.
-  ), [currentUserId, likedPosts, savedPosts, isPlaying, playingTrackId, videoMuted, songMuted, songSquareIds, celebrateId,
+  ), [currentUserId, likedPosts, savedPosts, isPlaying, playingTrackId, videoMuted, songMuted, songSquareIds, celebrateId, proofByPost, dismissedProof, onReplyProof, onDismissProof,
       onProfile, onProfileId, onOptions, onOpenPost, onOpenReel, onComments, onLikesPress, onPlayTrack, onExpandTrack, onToggleMuted, onToggleSongMute, onLike, onSave, onShare, onSlideAudioActive, onAdCta, onAdOptions, onGateArm, onShopPress, onBadgesPress, onAdsPress, onSpotlightPress, onPremiumPress]);
 
   if (loading) {
@@ -2990,6 +3081,15 @@ export default function HomeScreen() {
         onClose={() => setPlaylistModalPostId(null)}
       />
 
+      {/* Inline reply sheet for the social-proof bubble (stays on the feed). */}
+      <SocialReplySheet
+        target={replyProofTarget}
+        currentUserId={currentUserId}
+        onClose={() => setReplyProofTarget(null)}
+        context="post"
+        onToggleLike={(postId) => { const it = posts.find((p) => p.id === postId); if (it) onLike(it); }}
+      />
+
       <CommentsSheet
         visible={!!commentsFor}
         postId={commentsFor?.id ?? ''}
@@ -3180,6 +3280,13 @@ const makeStyles = (colors: ThemePalette) => StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.55)', alignItems: 'center', justifyContent: 'center',
   },
   tagBtnOverlay: { position: 'absolute', left: SPACING.sm, bottom: SPACING.sm },
+  // When a social-proof bubble is present it takes the bottom-left corner, so the
+  // tagged-people chip floats just above it instead of colliding.
+  tagBtnOverlayRaised: { position: 'absolute', left: SPACING.sm, bottom: SPACING.sm + 54 },
+  // The social-proof bubble's anchor: bottom-left of the media (the IG spot). The
+  // wrapper is box-none so only the bubble itself catches touches — the media tap
+  // still works everywhere around it.
+  proofWrap: { position: 'absolute', left: SPACING.sm, bottom: SPACING.sm, zIndex: 7 },
   postImage: {
     width: '100%',
     height: 320,

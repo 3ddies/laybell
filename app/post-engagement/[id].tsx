@@ -17,6 +17,7 @@ import {
   fetchPostEngagement, fetchLikers, fetchReposters,
   type EngagementUser, type PostEngagement,
 } from '../../lib/postEngagement';
+import { getFollowingSet } from '../../lib/socialProof';
 
 // Opened by tapping a post's like count. Anyone sees the likers; the post's own
 // author additionally gets Reposts (by name) and Saved (count only — saves stay
@@ -36,6 +37,7 @@ export default function PostEngagementScreen() {
   const { refresh: refreshStories } = useStories();
 
   const [viewerId, setViewerId] = useState<string | null>(null);
+  const [followingSet, setFollowingSet] = useState<Set<string>>(new Set());
   const [engagement, setEngagement] = useState<PostEngagement | null>(null);
   const [isOwn, setIsOwn] = useState(false);
   const [tab, setTab] = useState<Tab>('likes');
@@ -66,6 +68,8 @@ export default function PostEngagementScreen() {
       const eng = await fetchPostEngagement(id as string);
       if (!alive) return;
       setViewerId(vid);
+      // Load who the viewer follows so friends can be pinned to the top of the list.
+      if (vid) getFollowingSet(vid).then((s) => { if (alive) setFollowingSet(s); }).catch(() => {});
       setEngagement(eng);
       setIsOwn(!!vid && eng.ownerId === vid);
       const first = await fetchLikers(id as string, vid, PAGE_SIZE, 0).catch(() => [] as EngagementUser[]);
@@ -135,6 +139,16 @@ export default function PostEngagementScreen() {
 
   const tabWidth = tabBarW / OWNER_TABS.length;
 
+  // Pin people you follow to the top of an engagement list (friends first, then
+  // everyone else, each kept in its existing recency order).
+  const pinFollowed = useCallback((list: EngagementUser[]) => {
+    if (followingSet.size === 0) return list;
+    const mine: EngagementUser[] = [];
+    const others: EngagementUser[] = [];
+    for (const u of list) (followingSet.has(u.id) ? mine : others).push(u);
+    return mine.length ? [...mine, ...others] : list;
+  }, [followingSet]);
+
   function renderRow({ item }: { item: EngagementUser }) {
     return <UserListRow user={item} />;
   }
@@ -147,7 +161,7 @@ export default function PostEngagementScreen() {
     }
     return (
       <FlatList
-        data={data}
+        data={pinFollowed(data)}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.list}
         renderItem={renderRow}
