@@ -18,7 +18,34 @@ console access, money, identity), or **[LEGAL]** (needs a professional or a fili
 
 ---
 
-## 0.0 ✅ THE CURRENT STATE — updated 2026-11-18
+## 0.0 ✅ THE CURRENT STATE — updated 2026-12-02
+
+**1.1.7 is PREPPED on `feature/smooth-profile-tabs`** (4 commits ahead of `dev`): the
+**social-proof bubbles** (people you follow who liked/reposted show on feed posts + vertical
+reels; swipe to dismiss, tap for an inline reply sheet, **+N** opens the full likes list with
+friends on top) and the **smoother profile tab transitions** (pin-the-header + slide the
+sub-tab content — reverses 1.1.6's scroll-with-grid). **Pure JS/TS — no new native module, NO
+money code, NO new SQL** (social-proof is client-side; `jobs.sql` stays un-run because
+**Laybell Jobs is PARKED behind `JOBS_ENABLED=false`** and must NOT ship). `app.json` bumped to
+**1.1.7**; `docs/RELEASE_NOTES_1.1.7.md` written. Gates: typecheck **0**, money **n/a**.
+**NEXT (owner):** merge → `dev` → `eas build -p all --profile production` → `eas submit` both →
+create the 1.1.7 store versions (carry Midnight screenshots + swap in the CORRECTED app-preview
+video), paste What's New, submit.
+
+**⚠️ CARRYOVER OWNER ACTIONS (still open from 1.1.5/1.1.6):**
+- **Run `supabase/sql/post_privacy.sql` in prod** — STILL not live; privacy toggles have been a
+  silent no-op since 1.1.5. Additive / idempotent / money-free (owner auth; a prod-DDL check
+  blocks the automated run).
+- **Android Foreground-service-permissions declaration** — still overdue.
+
+**1.1.6 SUBMITTED both stores 2026-11-29** (iOS build 27 → App Review, auto-release on approval;
+Android vc24 → Play review, full rollout to 6 countries US+CA/GB/IE/AU/NZ on approval; iOS stays
+US-only). Forgot-password login, shop "Guest" buyer label, native profile-scroll. Full notes:
+`docs/RELEASE_NOTES_1.1.6.md`.
+
+---
+
+### Earlier — 1.1.5 (updated 2026-11-18)
 
 **1.1.5 is LIVE on BOTH stores** (approved ~2026-11-18; submitted 2026-11-16, owner-authorized each submit). On
 `feature/subject-lift-stickers` (features `583ddef`, release cut `20838b4`): **pure JS/TS + one additive
