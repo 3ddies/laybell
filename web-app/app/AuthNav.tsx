@@ -30,6 +30,7 @@ export default function AuthNav() {
     <>
       <Link className="navlink" href="/home">Home</Link>
       <Link className="navlink" href="/create">Create</Link>
+      <Link className="navlink" href="/sell">Sell</Link>
       <Link className="navlink" href="/messages">Messages</Link>
       <Link className="navlink" href="/purchases">Purchases</Link>
       {me?.username ? (
