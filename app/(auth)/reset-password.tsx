@@ -5,6 +5,7 @@ import {
 import { useState } from 'react';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '../../lib/supabase';
 import AuthBackdrop from '../../components/AuthBackdrop';
 import AuthField from '../../components/AuthField';
@@ -22,12 +23,29 @@ export default function ResetPasswordScreen() {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [show, setShow] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+
+  // Back out of the reset. The recovery link that lands here REPLACES the nav
+  // stack (app/_layout.tsx routes 'recovery' with router.replace), so there is
+  // nothing to pop — and it also leaves a live recovery session, which the root
+  // guard only tolerates WHILE on this screen. Navigating to login with that
+  // session still alive would trip the guard and drop the user INTO the app —
+  // the opposite of going back. So discard the session first (the password was
+  // never changed, so the old one still works), then return to login, where the
+  // forgot-password flow began.
+  async function goBack() {
+    if (leaving || saving) return;
+    setLeaving(true);
+    try { await supabase.auth.signOut(); } catch { /* return to login regardless */ }
+    router.replace('/(auth)/login');
+  }
 
   async function submit() {
     if (!password || !confirm) { setError(t('auth.fillAllFields')); return; }
@@ -83,6 +101,20 @@ export default function ResetPasswordScreen() {
       enabled={Platform.OS !== 'ios'}
     >
       <AuthBackdrop progress={((password ? 1 : 0) + (confirm ? 1 : 0)) / 2} />
+      {/* The only way back off this screen: the (auth) stack sets
+          headerShown:false + gestureEnabled:false, so there is no native chevron
+          and no swipe-back. Mirrors login.tsx's add-account cancel button. See
+          goBack above for why it signs out before returning to login. */}
+      <TouchableOpacity
+        style={[styles.backBtn, { top: insets.top + SPACING.xs }]}
+        onPress={goBack}
+        disabled={leaving || saving}
+        hitSlop={12}
+        accessibilityRole="button"
+        accessibilityLabel={t('common.back')}
+      >
+        <Ionicons name="chevron-back" size={26} color={colors.text} />
+      </TouchableOpacity>
       {/* Same treatment as login.tsx: keyboardShouldPersistTaps="handled" makes a
           tap on empty space close the keyboard while a tap on a control still
           fires, and on-drag closes it on a scroll. */}
@@ -165,6 +197,12 @@ export default function ResetPasswordScreen() {
 
 const makeStyles = (colors: ThemePalette) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
+  // Top-left, in the safe-area corner, lifted above the ScrollView with zIndex.
+  // Same metrics as login.tsx's back button.
+  backBtn: {
+    position: 'absolute', left: SPACING.sm, zIndex: 10,
+    width: 44, height: 44, alignItems: 'center', justifyContent: 'center',
+  },
   scroll: { flex: 1 },
   innerStatic: { flex: 1, justifyContent: 'center', paddingHorizontal: SPACING.lg },
   // flexGrow, not flex — see login.tsx: flex:1 on a contentContainer pins it
