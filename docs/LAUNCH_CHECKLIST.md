@@ -20,23 +20,31 @@ console access, money, identity), or **[LEGAL]** (needs a professional or a fili
 
 ## 0.0 ✅ THE CURRENT STATE — updated 2026-12-02
 
-**1.1.7 is PREPPED on `feature/smooth-profile-tabs`** (4 commits ahead of `dev`): the
-**social-proof bubbles** (people you follow who liked/reposted show on feed posts + vertical
-reels; swipe to dismiss, tap for an inline reply sheet, **+N** opens the full likes list with
-friends on top) and the **smoother profile tab transitions** (pin-the-header + slide the
-sub-tab content — reverses 1.1.6's scroll-with-grid). **Pure JS/TS — no new native module, NO
-money code, NO new SQL** (social-proof is client-side; `jobs.sql` stays un-run because
-**Laybell Jobs is PARKED behind `JOBS_ENABLED=false`** and must NOT ship). `app.json` bumped to
-**1.1.7**; `docs/RELEASE_NOTES_1.1.7.md` written. Gates: typecheck **0**, money **n/a**.
-**NEXT (owner):** merge → `dev` → `eas build -p all --profile production` → `eas submit` both →
-create the 1.1.7 store versions (carry Midnight screenshots + swap in the CORRECTED app-preview
-video), paste What's New, submit.
+**1.1.7 SUBMITTED to BOTH stores 2026-12-02.** Ships the **social-proof bubbles** (people you
+follow who liked/reposted show on feed posts + vertical reels; swipe to dismiss, tap for an
+inline reply sheet, **+N** opens the full likes list with friends on top) and the **smoother
+profile tab transitions** (pin-the-header + slide the sub-tab content — reverses 1.1.6's
+scroll-with-grid). **Pure JS/TS — no new native module, NO money code, NO new SQL**
+(social-proof is client-side; `jobs.sql` stays un-run because **Laybell Jobs is PARKED behind
+`JOBS_ENABLED=false`** and did NOT ship). `docs/RELEASE_NOTES_1.1.7.md` has the notes.
+- **iOS build 28** → ASC **1.1.7 "Waiting for Review"** (auto-release on approval). Newest
+  Midnight set-B screenshots confirmed in the listing + the **CORRECTED** app-preview video
+  swapped in (replaced the letterboxed 1.1.5/1.1.6 cut). Non-blocking ASC advisories noted and
+  ignored: ITMS-90725 (iOS 27 SDK by Apr 2027), age-ratings by Jan 15 2027, China security
+  assessment by Jan 31 2027.
+- **Android vc25** → Play **"Changes in review"**, full rollout, managed-publishing OFF →
+  **auto-publishes on approval**. Only warning was the benign "no deobfuscation file" note.
 
-**⚠️ CARRYOVER OWNER ACTIONS (still open from 1.1.5/1.1.6):**
-- **Run `supabase/sql/post_privacy.sql` in prod** — STILL not live; privacy toggles have been a
-  silent no-op since 1.1.5. Additive / idempotent / money-free (owner auth; a prod-DDL check
-  blocks the automated run).
-- **Android Foreground-service-permissions declaration** — still overdue.
+**⚠️ CARRYOVER OWNER ACTIONS:**
+- ✅ **`supabase/sql/post_privacy.sql` DEPLOYED to prod 2026-12-02** — owner-authorized, run via
+  `supabase db query --linked --yes`; verified live (3 profile-default cols + 6 post cols + 3
+  functions + 3 triggers). Privacy toggles now enforced server-side; comments-off blocked at the
+  DB even for old builds.
+- **Android Foreground-service-permissions declaration** — "Media playback" is ticked, but it
+  needs a **video LINK** (YouTube-unlisted / Drive "anyone with link") demonstrating background
+  audio + lock-screen controls. Owner-only (can't upload to their account). NOT blocking the
+  submission — 1.1.7 went into review without it — but complete it to avoid a review bounce /
+  policy deadline.
 
 **1.1.6 SUBMITTED both stores 2026-11-29** (iOS build 27 → App Review, auto-release on approval;
 Android vc24 → Play review, full rollout to 6 countries US+CA/GB/IE/AU/NZ on approval; iOS stays
