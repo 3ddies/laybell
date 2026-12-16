@@ -32,6 +32,7 @@ everything from 5 down can wait for a quiet week.
 | 8 | Native Google sign-in on Android | the browser flow works |
 | 9 | iPad / Apple Watch | untested surface |
 | 10 | `LAYBELL` trademark | nice-to-have |
+| 12 | Encrypt the session at rest (SecureStore) | companion PKCE fix already shipped in code; this half needs a native module + a device-tested migration |
 
 ---
 
@@ -448,3 +449,54 @@ Heavy Explore users could double these.
 Whichever is picked, keep 1.0.3's rules: nothing plays behind a covered screen or while the
 phone sits idle, and a preview player that finishes must unload its video, not just pause —
 a paused player can keep downloading, and that download is billed.
+
+---
+
+## 12. Encrypt the session at rest — move it from AsyncStorage to SecureStore
+*From the 2026-12-15 account-security audit (owner asked to verify there was no way for others
+to reach accounts). The audit came back clean on the dangerous things — no service-role key in
+the bundle, no token/password logging, no tokens in URLs, REST calls use a Bearer header over
+HTTPS — and the one real remote vector was closed in code (see below). This is the remaining
+defence-in-depth item.*
+
+✅ **COMPANION FIX ALREADY DONE IN CODE (ships in the next build):** `lib/supabase.ts` now sets
+`flowType: 'pkce'`. The OAuth + email (confirm/recovery) callbacks come back over the custom
+scheme `laybell://auth-callback`, which another installed app — Android especially — can
+register and intercept; under the old implicit flow that callback carried `access_token` +
+`refresh_token` in the URL, so an interceptor got a full session. PKCE sends a one-time `?code=`
+whose verifier never leaves this install, so an intercepted code is useless. `handleAuthLink`
+and `signInWithGoogleWeb` already call `exchangeCodeForSession`, so no other code changed. It
+only affects builds made from here on (the flow shape is chosen by the client that *requests*
+the link), so shipped 1.1.x builds keep working. One behaviour change: a reset/confirm link must
+be opened on the **same device** it was requested from.
+
+**This item (still open): the refresh token sits in plaintext `AsyncStorage`.** It is a bearer
+credential — whoever reads it controls the account until it is revoked. On a normal phone the OS
+sandbox protects it; the real exposure is **rooted/jailbroken devices, malware with filesystem
+access, and device backups**. The fix is the iOS Keychain / Android Keystore via
+`expo-secure-store`.
+
+**Why it is NOT rushed in now (a decision, not an oversight):**
+- `expo-secure-store` is a **native module** → owner yes + a rebuild (no OTA). Metro cannot
+  bundle an optional-but-missing native `require`, so there is no safe "wire it un-installed"
+  half-step — it is installed-and-wired or not at all.
+- SecureStore caps a value at ~2 KB and a Supabase session is bigger → needs a **chunking**
+  adapter.
+- The migration from the existing AsyncStorage session **must be device-tested on both
+  platforms** or it force-logs-out every user on the update — and with no OTA that mistake is
+  frozen into a build. Not a thing to ship untested while attention is elsewhere.
+
+**Recipe when a build is being prepped (bundle it with a build that already touches auth):**
+1. `npx expo install expo-secure-store`.
+2. New `lib/secureSessionStorage.ts` — a `{ getItem, setItem, removeItem }` adapter that:
+   - splits a value over ~2 000 bytes across numbered keys (`<key>.0`, `<key>.1`, …) plus a tiny
+     count record, and reassembles on read;
+   - **migrates on read:** if SecureStore has nothing for a key but `AsyncStorage` does, read it
+     from AsyncStorage, write it into SecureStore, delete the AsyncStorage copy, and return it —
+     so existing users are NOT logged out;
+   - removes every chunk on `removeItem` (so sign-out leaves nothing behind).
+3. In `lib/supabase.ts` set `storage: secureSessionStorage` (keep the AsyncStorage import for the
+   migration read).
+4. **Device-test on iOS AND Android:** fresh login survives a restart; an **existing** user
+   upgrading from an AsyncStorage build stays logged in; reset/confirm links still work;
+   sign-out clears all chunks.

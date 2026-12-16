@@ -60,6 +60,22 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
     autoRefreshToken: true,
     persistSession: true,
     detectSessionInUrl: false,
+    // PKCE, not the implicit default. Our OAuth + email (confirm/recovery)
+    // callbacks return over the custom scheme laybell://auth-callback, which
+    // another installed app — on Android especially — can register and
+    // intercept. Under the implicit flow that callback carries access_token +
+    // refresh_token in the URL, so an interceptor would capture a full session
+    // = account takeover. PKCE sends a one-time ?code= instead; the matching
+    // verifier never leaves this install, so an intercepted code is useless.
+    // handleAuthLink (lib/authLink.ts) and signInWithGoogleWeb (lib/socialAuth.ts)
+    // already call exchangeCodeForSession, so the client was ready for this.
+    //
+    // Only affects builds made from here on — the flow shape is chosen by the
+    // client that REQUESTS the link, so already-shipped 1.1.x builds keep using
+    // implicit and keep working. One behaviour change: a reset/confirm link
+    // REQUESTED on one device must be OPENED on that same device (the verifier
+    // is device-local) — an acceptable trade on mobile for closing the hole.
+    flowType: 'pkce',
   },
   global: { fetch: timedFetch as any },
 });
