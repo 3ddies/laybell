@@ -132,7 +132,7 @@ export default async function Home() {
           <div className="hm-appcta-text">
             <span className="hm-kicker">For creators</span>
             <h2 className="hm-h2">Run your own beat shop and get paid.</h2>
-            <p>List your beats, set your buy and lease prices, and keep the earnings — real payouts to your bank. Your storefront is free — list your first beat right here.</p>
+            <p>List your beats, set your buy and lease prices, and get paid out for real — right to your bank. Free to open your storefront; list your first beat right here.</p>
           </div>
           <Link className="btn btn-primary" href="/sell">Start selling</Link>
         </div>

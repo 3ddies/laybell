@@ -330,7 +330,7 @@ export default function SellPage() {
           </div>
         )}
 
-        <p className="cnote">Laybell’s fee is 15% on paid sales. You set your prices; buyers pay, files deliver instantly, and your earnings land in your wallet.</p>
+        <p className="cnote">Laybell’s fee is 30% on paid sales, so you keep 70%. You set your prices; buyers pay, files deliver instantly, and your earnings land in your wallet.</p>
         {err ? <div className="authmsg err">{err}</div> : null}
         <button className="btn btn-primary submit" type="submit" disabled={busy}>{busy ? 'Publishing…' : 'Publish listing'}</button>
       </form>

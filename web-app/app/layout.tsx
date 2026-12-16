@@ -71,7 +71,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <div className="bl"><Bell /> Laybell</div>
               <p>The home for music creators. Make music, sell beats, go live.</p>
             </div>
-            <div className="foot-col"><h4>Laybell</h4><a href="/market">Shop</a><a href={OPEN} target="_blank" rel="noopener noreferrer">Get the app</a><a href="https://laybell.app/advertising.html">Advertise</a></div>
+            <div className="foot-col"><h4>Laybell</h4><a href="/market">Shop</a><a href="/creators">For creators</a><a href={OPEN} target="_blank" rel="noopener noreferrer">Get the app</a><a href="https://laybell.app/advertising.html">Advertise</a></div>
             <div className="foot-col"><h4>Legal</h4><a href="https://laybell.app/privacy.html">Privacy</a><a href="https://laybell.app/terms.html">Terms</a><a href="https://laybell.app/community.html">Guidelines</a><a href="https://laybell.app/payouts.html">Payouts</a></div>
             <div className="foot-bottom"><span>© 2026 Laybell LLC</span><span>English (US)</span></div>
           </div>
