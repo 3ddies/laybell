@@ -46,7 +46,7 @@ import { afterHomePaint } from '../../lib/startupGate';
 // Genre clusters for the All grid: 4-song stacks titled by genre, cached per
 // user. Refreshes every 24h — or every 3h when the user is actively consuming
 // from them (2+ cluster plays since the last refresh).
-const CLUSTERS_KEY = 'explore_genre_clusters_v2'; // v2: one rail per genre (all songs), not 4-song chunks
+const CLUSTERS_KEY = 'explore_genre_clusters_v4'; // v4: songs carry album title too (v3: album_tracks for de-dup)
 const CLUSTERS_TTL_IDLE_MS = 24 * 60 * 60 * 1000;
 const CLUSTERS_TTL_ACTIVE_MS = 3 * 60 * 60 * 1000;
 const CLUSTERS_ACTIVE_PLAYS = 2;
@@ -309,7 +309,7 @@ export default function ExploreScreen() {
 
     const { data } = await supabase
       .from('posts')
-      .select('id, type, media_url, caption, cover_url, thumb_url, placeholder, stream_count, genre, created_at, user_id, profiles!posts_user_id_fkey(id, username, display_name, badge_tier), likes(count), comments(count)')
+      .select('id, type, media_url, caption, cover_url, thumb_url, placeholder, stream_count, genre, created_at, user_id, profiles!posts_user_id_fkey(id, username, display_name, badge_tier), likes(count), comments(count), album_tracks(album_id, albums(title))')
       .eq('is_public', true)
       .is('archived_at', null) // archived songs are hidden from browse/stream (visiblePosts can't catch it — archived_at isn't in this select)
       .is('publish_at', null)
@@ -361,7 +361,7 @@ export default function ExploreScreen() {
   function queryTrending() {
     return Promise.resolve(supabase
       .from('posts')
-      .select('*, profiles!posts_user_id_fkey (username, display_name, badge_tier, badge_show, profile_theme), likes(count), comments(count)')
+      .select('*, profiles!posts_user_id_fkey (username, display_name, badge_tier, badge_show, profile_theme), likes(count), comments(count), album_tracks(album_id, albums(title))')
       .eq('is_public', true).is('publish_at', null)
       .order('created_at', { ascending: false })
       .limit(30));
@@ -398,7 +398,7 @@ export default function ExploreScreen() {
 
     let q = supabase
       .from('posts')
-      .select('*, profiles!posts_user_id_fkey (username, display_name, badge_tier, badge_show, profile_theme), likes(count), comments(count)')
+      .select('*, profiles!posts_user_id_fkey (username, display_name, badge_tier, badge_show, profile_theme), likes(count), comments(count), album_tracks(album_id, albums(title))')
       .eq('is_public', true).is('publish_at', null)
       .order('created_at', { ascending: false })
       .limit(30);

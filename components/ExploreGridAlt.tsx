@@ -6,7 +6,7 @@ import { Image as ExpoImage } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
-import { SPACING, RADIUS, GRADIENTS, type ThemePalette } from '../constants/theme';
+import { SPACING, RADIUS, GRADIENTS, isDarkPalette, type ThemePalette } from '../constants/theme';
 import { useTheme, useThemedStyles } from '../contexts/ThemeContext';
 import { useTranslation } from '../contexts/LanguageContext';
 import { useNowPlaying } from '../contexts/AudioContext';
@@ -50,9 +50,58 @@ type GridPost = {
   // film_title, or a music video's song_title (songIsLinkOnly).
   film_title?: string | null; song_title?: string | null; song_artist?: string | null;
   song_id?: string | null; song_link_only?: boolean | null;
+  // Album membership (nested from album_tracks → albums). An audio post on an album carries
+  // its album_id here (so Explore can collapse a whole release to one card even when each
+  // track keeps its own cover_url) and the album's formal title when it has one.
+  album_tracks?: { album_id: string; albums?: { title: string | null } | null }[] | null;
   profiles?: { username: string; display_name: string } | null;
 };
 type SongCluster = { title: string; songs: GridPost[] };
+
+// A rail slot is either a lone song or an album stand-in (several tracks of one release).
+type RailEntry = { kind: 'song'; song: GridPost } | { kind: 'album'; songs: GridPost[]; lead: GridPost };
+
+// Collapse songs that belong to the SAME release so it never shows as a stack of cards. We
+// identify a release by its real album_id (from album_tracks) — reliable even when each track
+// keeps its own cover_url — and fall back to the displayed artwork (thumb_url || cover_url,
+// scoped by creator) for songs that aren't on an album but still share a cover.
+//   • An OFFICIAL album (grouped by a real album_id) ALWAYS shows as its named album card —
+//     even if only one of its tracks happened to surface in this (sampled/ranked) rail. The
+//     artist named the release, so we honour it and let a tap open the full album. This is what
+//     keeps a named album from degrading into a lone track when the rail only sampled one of it.
+//   • A loose COVER-grouping (no album_id) has no album to name, so we JUDGE from stream counts:
+//     one track dominating (≥60% of the group's streams) → show just that hottest single;
+//     otherwise → one (unnamed) stand-in card for the shared artwork.
+// A song we can't place (no album, no cover) stays standalone. Order follows first-seen track.
+const collapseAlbums = (songs: GridPost[]): RailEntry[] => {
+  const groups = new Map<string, GridPost[]>();
+  const order: Array<string | GridPost> = [];
+  for (const s of songs) {
+    const albumId = Array.isArray(s.album_tracks) && s.album_tracks[0]?.album_id ? s.album_tracks[0].album_id : null;
+    const cover = s.thumb_url || s.cover_url;
+    const key = albumId ? `album:${albumId}` : (cover ? `cover:${s.user_id ?? ''}::${cover}` : null);
+    if (!key) { order.push(s); continue; }
+    const g = groups.get(key);
+    if (g) g.push(s);
+    else { groups.set(key, [s]); order.push(key); }
+  }
+  const out: RailEntry[] = [];
+  for (const o of order) {
+    if (typeof o !== 'string') { out.push({ kind: 'song', song: o }); continue; }
+    const g = groups.get(o)!;
+    const byHot = [...g].sort((a, b) => (b.stream_count ?? 0) - (a.stream_count ?? 0));
+    // Official album → always its named card (even a single surfaced track).
+    if (o.startsWith('album:')) { out.push({ kind: 'album', songs: byHot, lead: byHot[0] }); continue; }
+    // Loose cover-grouping → judge.
+    if (g.length === 1) { out.push({ kind: 'song', song: g[0] }); continue; }
+    const total = g.reduce((n, s) => n + (s.stream_count ?? 0), 0);
+    const lead = byHot[0];
+    const leadShare = total > 0 ? (lead.stream_count ?? 0) / total : 0;
+    if (leadShare >= 0.6) out.push({ kind: 'song', song: lead });
+    else out.push({ kind: 'album', songs: byHot, lead });
+  }
+  return out;
+};
 
 const W = Dimensions.get('window').width;
 
@@ -61,10 +110,13 @@ const MIN_PAD = SPACING.md;
 const MIN_GAP = 12;
 const MIN_COL = (W - MIN_PAD * 2 - MIN_GAP) / 2;
 
-// Grid3: 3 columns, tight gaps — a typed mosaic (tile shape follows content type).
+// Grid3: 3 columns — a typed mosaic (tile shape follows content type). Hairline gaps
+// and all-but-square corners match Instagram's explore grid: posts sit near
+// edge-to-edge, separated only by a thin line.
 const G3_PAD = 1;
 const G3_GAP = 1;
 const G3_COL = (W - G3_PAD * 2 - G3_GAP * 2) / 3;
+const G3_RADIUS = 2;    // barely-rounded corners (IG-style: essentially sharp)
 // Editorial block heights — all derived from the 3-col width so they scale per device.
 const G3_FULLW = W - G3_PAD * 2;                    // full content width (one row of 3 + gaps)
 const G3_HERO_H = Math.round(G3_FULLW * 0.56);      // cinematic opener (~1.8:1)
@@ -73,7 +125,8 @@ const G3_TV_H = Math.round(G3_FULLW * 0.42);        // wide Laybell-TV strip (~2
 const G3_SINGLE_H = Math.round(G3_COL * 0.94);      // short full-width strip for a lone remainder
 const G3_SQ_H = Math.round(G3_COL);                 // a 1:1 square tile
 const G3_RAIL_SONGS = 24;                           // max cards in a horizontal song rail (scrollable)
-const G3_QUAD_REEL_FLEX = 1.3;                      // reel column wider than one square (grid is flex 2) → truer 9:16 reel; squares go slightly portrait to match
+const G3_QUAD_REEL_FLEX = 0.85;                     // REEL column a bit NARROWER than one square (grid is flex 2): a compact IG-style 1-wide × 2-tall strip, the 2×2 posts beside it a touch bigger
+const G3_SOUNDCARD_FLEX = 1.3;                      // SOUND-CARD column WIDER than the reel (grid is flex 2): the song rows (cover + title + artist) need room, so the 2×2 posts beside the card are smaller to give it that width
 const G3_SC_ROWS = 4;                               // song rows shown in the sound-card menu (what fits the reel-sized tile)
 
 // Pull up to `cap` songs out of the clusters, round-robin across them (one each,
@@ -134,6 +187,14 @@ export default function ExploreGridAlt({
   const { t } = useTranslation();
   const { play: playRaw, id: playingTrackId, playing: isPlaying } = useNowPlaying();
   const { show: showOptions } = usePostOptions();
+
+  // Sound-card gloss: the TITLE area (top) is the rich base — true black (dark) or
+  // white (light) — and a faint sheen falls toward the rows below. Keeping the rich
+  // end at the top means the header never sits on the grey middle of the gradient
+  // (which read as "greyed out"); the result is glossy black / glossy white.
+  const scGloss: readonly [string, string] = isDarkPalette(colors)
+    ? ['#050507', '#1C1C1E']
+    : ['#FFFFFF', '#F3F3F5'];
 
   const playSong = (s: GridPost) => {
     if (isSwipeTap()) return;
@@ -217,7 +278,6 @@ export default function ExploreGridAlt({
   // A media tile's inner content (image/video thumb + badges). The parent tile sets
   // the size; this fills it.
   const mediaBody = (p: GridPost, showUser: boolean) => {
-    const horizontal = isHorizontalVideo(p);
     return (
       <>
         {p.type === 'video' ? (
@@ -232,13 +292,9 @@ export default function ExploreGridAlt({
         ) : (
           <ExpoImage source={{ uri: p.thumb_url || p.media_url }} style={styles.fill} contentFit="cover" cachePolicy="memory-disk" recyclingKey={p.id} {...previewImageProps(p)} />
         )}
-        {p.type === 'video' && (
-          <View style={styles.badge}>
-            <Ionicons name={horizontal ? 'tv' : 'play'} size={11} color="#fff" />
-          </View>
-        )}
+        <LinearGradient pointerEvents="none" colors={['transparent', 'rgba(0,0,0,0.20)']} locations={[0.5, 1]} style={styles.tileVignette} />
         {isSlideshow(p.type) && <View style={styles.badge}><Ionicons name="copy" size={11} color="#fff" /></View>}
-        {p.type === 'video' && <ThumbStat type={p.type} viewCount={p.view_count} streamCount={p.stream_count} />}
+        {p.type === 'video' && <ThumbStat type={p.type} viewCount={p.view_count} streamCount={p.stream_count} bare />}
         {showUser && !!p.profiles?.username && (
           <LinearGradient colors={['transparent', 'rgba(0,0,0,0.6)']} style={styles.userScrim}>
             <Text style={styles.userText} numberOfLines={1}>@{p.profiles?.username}</Text>
@@ -249,36 +305,30 @@ export default function ExploreGridAlt({
   };
 
   // A square song tile: album art + play badge + a title bar along the bottom.
-  const songBody = (s: GridPost, showTitle = true) => {
-    const active = playingTrackId === s.id && isPlaying;
-    return (
-      <>
-        {s.cover_url ? (
-          <ExpoImage source={{ uri: s.thumb_url || s.cover_url }} style={styles.fill} contentFit="cover" cachePolicy="memory-disk" recyclingKey={s.id} {...previewImageProps(s)} />
-        ) : (
-          <LinearGradient colors={GRADIENTS.primarySoft} style={[styles.fill, styles.center]}>
-            <Ionicons name="musical-notes" size={24} color={colors.primary} />
-          </LinearGradient>
-        )}
-        <View style={styles.badge}><Ionicons name={active ? 'pause' : 'musical-notes'} size={11} color="#fff" /></View>
-        {showTitle && (
-          <View style={styles.songBar}>
-            <Text style={styles.songBarText} numberOfLines={1}>{s.caption || `@${s.profiles?.username}`}</Text>
-          </View>
-        )}
-      </>
-    );
-  };
-
-  // The Laybell-TV overlay chrome (tag + stat + watch chip), reused by the static
-  // thumbnail body and by the hero's live preview tile.
-  // On-thumbnail chrome only (the "Laybell TV" tag + view count, like a duration badge).
-  // The title lives BELOW the thumbnail — see the hero case.
-  const tvOverlays = (p: GridPost) => (
+  const songBody = (s: GridPost, showTitle = true) => (
     <>
-      <View style={styles.tvTag}><Ionicons name="tv" size={12} color="#fff" /><Text style={styles.tvTagText}>Laybell TV</Text></View>
-      <ThumbStat type={p.type} viewCount={p.view_count} streamCount={p.stream_count} />
+      {s.cover_url ? (
+        <ExpoImage source={{ uri: s.thumb_url || s.cover_url }} style={styles.fill} contentFit="cover" cachePolicy="memory-disk" recyclingKey={s.id} {...previewImageProps(s)} />
+      ) : (
+        <LinearGradient colors={GRADIENTS.primarySoft} style={[styles.fill, styles.center]}>
+          <Ionicons name="musical-notes" size={24} color={colors.primary} />
+        </LinearGradient>
+      )}
+      {/* Stream count in the bottom corner — music note + plays, matching the video play count.
+          (Lifted above the title bar in the minimal variant where showTitle is on.) */}
+      <ThumbStat type={s.type} streamCount={s.stream_count} bare audioIcon="musical-notes" style={showTitle ? styles.songStatRaised : undefined} />
+      {showTitle && (
+        <View style={styles.songBar}>
+          <Text style={styles.songBarText} numberOfLines={1}>{s.caption || `@${s.profiles?.username}`}</Text>
+        </View>
+      )}
     </>
+  );
+
+  // On-thumbnail chrome: just the view-count stat now. The "Laybell TV" corner tag
+  // was removed (owner 2026-12-26); the title/handle live below and over the art.
+  const tvOverlays = (p: GridPost) => (
+    <ThumbStat type={p.type} viewCount={p.view_count} streamCount={p.stream_count} bare />
   );
   // The Laybell-TV hero/feature inner content (16:9): static thumbnail + chrome.
   const tvBody = (p: GridPost) => (
@@ -543,7 +593,7 @@ export default function ExploreGridAlt({
             contentFit="cover"
             style={StyleSheet.absoluteFill}
           />
-          <View style={styles.badge}><Ionicons name="play" size={11} color="#fff" /></View>
+          <ThumbStat type={p.type} viewCount={p.view_count} streamCount={p.stream_count} bare />
         </TouchableOpacity>
       );
     }
@@ -576,13 +626,44 @@ export default function ExploreGridAlt({
       </TouchableOpacity>
     );
   };
+  // One card standing in for a whole release: shared cover, an "album" badge, and the album's
+  // formal name as the title (falling back to the artist when the release is unnamed, e.g. a
+  // cover-only grouping of loose singles). Tapping a REAL album opens the album view and plays
+  // its first track; a nameless cover-grouping has no album to open, so it just plays its lead.
+  const railAlbumCard = (songs: GridPost[], lead: GridPost) => {
+    const active = isPlaying && songs.some((x) => playingTrackId === x.id);
+    const cover = lead.thumb_url || lead.cover_url;
+    // Resolve the album id + formal name from ANY track in the group, not just the hottest lead:
+    // the lead may be a loose single that merely shares the cover, while a quieter track is the
+    // one actually carrying the album link and name.
+    const albumId = songs.map((x) => x.album_tracks?.[0]?.album_id).find(Boolean) ?? null;
+    const albumTitle = songs.map((x) => x.album_tracks?.[0]?.albums?.title?.trim()).find((x): x is string => !!x);
+    const artist = lead.profiles?.display_name || (lead.profiles?.username ? `@${lead.profiles.username}` : t('explore.audioTrack'));
+    const label = albumTitle || artist;
+    const onOpen = albumId ? () => router.push(`/album/${albumId}?autoplay=1`) : () => playSong(lead);
+    return (
+      <TouchableOpacity key={`album-${lead.id}`} activeOpacity={0.85} onPress={onOpen} onLongPress={longPressFor(lead)} style={styles.g3RailCard}>
+        <View style={styles.g3RailArt}>
+          {cover ? (
+            <ExpoImage source={{ uri: cover }} style={styles.fill} contentFit="cover" cachePolicy="memory-disk" recyclingKey={lead.id} {...previewImageProps(lead)} />
+          ) : (
+            <LinearGradient colors={active ? GRADIENTS.primary : GRADIENTS.primarySoft} style={[styles.fill, styles.center]}>
+              <Ionicons name="albums" size={20} color={active ? '#fff' : colors.primary} />
+            </LinearGradient>
+          )}
+        </View>
+        <Marquee seamless><Text style={styles.g3RailCardTitle}>{label}</Text></Marquee>
+        <Text style={styles.g3RailCardArtist} numberOfLines={1}>{t('album.section')}</Text>
+      </TouchableOpacity>
+    );
+  };
   const railBlock = (g: SongCluster) => (
     <View key={`rail-${g.songs[0]?.id ?? g.title}`} style={styles.g3Rail}>
       <View style={styles.g3RailHead}>
         <Text style={styles.g3RailHeadText} numberOfLines={1}>{g.title}</Text>
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.g3RailRow}>
-        {g.songs.slice(0, G3_RAIL_SONGS).map(railCard)}
+        {collapseAlbums(g.songs).slice(0, G3_RAIL_SONGS).map((e) => (e.kind === 'album' ? railAlbumCard(e.songs, e.lead) : railCard(e.song)))}
       </ScrollView>
     </View>
   );
@@ -591,7 +672,7 @@ export default function ExploreGridAlt({
   // artist per row, tap to play, echoing Laybell's song list — not a single track. Used in
   // the songquad block (the slot the Trending rail used to occupy), on the LEFT.
   const soundCard = (title: string, songs: GridPost[]) => (
-    <View key="sc" style={[styles.g3Cell, styles.g3ScCard, { flex: G3_QUAD_REEL_FLEX }]}>
+    <LinearGradient key="sc" colors={scGloss} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} style={[styles.g3Cell, styles.g3ScCard, { flex: G3_SOUNDCARD_FLEX }]}>
       <View style={styles.g3ScHead}>
         <Text style={styles.g3ScHeadText} numberOfLines={1}>{title}</Text>
       </View>
@@ -619,7 +700,7 @@ export default function ExploreGridAlt({
           );
         })}
       </View>
-    </View>
+    </LinearGradient>
   );
 
   const renderBlock = (blk: Block): ReactNode => {
@@ -645,7 +726,7 @@ export default function ExploreGridAlt({
         // The first Laybell-TV video: thumbnail → ~10s cached preview → thumbnail, with its
         // title in a row BENEATH the thumbnail (YouTube-style), not over the image.
         return (
-          <TouchableOpacity key={`hero-${p.id}`} activeOpacity={0.95} onPress={() => openMedia(p, heroNode)} onLongPress={longPressFor(p)} style={styles.g3Block}>
+          <TouchableOpacity key={`hero-${p.id}`} activeOpacity={0.95} onPress={() => openMedia(p, heroNode)} onLongPress={longPressFor(p)} style={styles.g3HeroBlock}>
             <View ref={(n) => { heroNode = n; }} style={[styles.g3Cell, { height: G3_HERO_H }]}>
               {vid && p.preview_url ? (
                 <PreviewStills
@@ -665,15 +746,21 @@ export default function ExploreGridAlt({
               ) : (
                 mediaBody(p, false)
               )}
+              {vid && (
+                <>
+                  <LinearGradient pointerEvents="none" colors={['rgba(0,0,0,0.22)', 'transparent']} style={styles.heroTopScrim} />
+                  <LinearGradient pointerEvents="none" colors={['transparent', 'rgba(0,0,0,0.45)']} style={styles.heroBottomScrim} />
+                </>
+              )}
               {vid && tvOverlays(p)}
               {!!handle && handle !== title && (
-                <LinearGradient colors={['transparent', 'rgba(0,0,0,0.6)']} style={styles.userScrim}>
+                <View pointerEvents="none" style={styles.heroHandle}>
                   <Text style={styles.userText} numberOfLines={1}>{handle}</Text>
-                </LinearGradient>
+                </View>
               )}
             </View>
             {!!title && (
-              <RotatingCaption title={title} caption={heroDesc} titleWeight="800" descWeight="600" />
+              <RotatingCaption title={title} caption={heroDesc} titleWeight="800" descWeight="800" hero />
             )}
           </TouchableOpacity>
         );
@@ -789,12 +876,12 @@ const makeStyles = (colors: ThemePalette) => StyleSheet.create({
   },
   songBarText: { color: '#fff', fontSize: 11, fontWeight: '600' },
 
-  // Laybell-TV hero/feature.
-  tvTag: {
-    position: 'absolute', top: 8, left: 8, flexDirection: 'row', alignItems: 'center', gap: 4,
-    backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: RADIUS.full, paddingHorizontal: 8, paddingVertical: 3,
-  },
-  tvTagText: { color: '#fff', fontSize: 11, fontWeight: '800', letterSpacing: 0.3 },
+  // Cinematic depth on the hero: a soft top gradient (adds depth at the top edge)
+  // and a stronger bottom gradient (grounds the handle + stops the art reading as a
+  // flat rectangle).
+  heroTopScrim: { position: 'absolute', top: 0, left: 0, right: 0, height: '36%' },
+  heroBottomScrim: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '52%' },
+  heroHandle: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: SPACING.sm, paddingBottom: 8, paddingTop: SPACING.lg },
 
   // ── Minimal ──
   minScroll: { paddingHorizontal: MIN_PAD, paddingTop: SPACING.xs, paddingBottom: SPACING.xxl },
@@ -811,32 +898,41 @@ const makeStyles = (colors: ThemePalette) => StyleSheet.create({
   // ── Grid3 (editorial mixed-span feed) ──
   g3Scroll: { paddingHorizontal: G3_PAD, paddingTop: SPACING.xs, paddingBottom: SPACING.xxl },
   g3Block: { marginBottom: G3_GAP },
+  // The top video (hero) stands apart from the tight grid: a little air above it (so it
+  // isn't jammed under the genre pills) and a clear gap below, before the mosaic resumes.
+  g3HeroBlock: { marginTop: SPACING.sm, marginBottom: SPACING.md },
   g3RowFlex: { flexDirection: 'row', gap: G3_GAP },
   g3QuadGrid: { flex: 2, gap: G3_GAP },
   g3QuadRow: { flex: 1 },
-  g3Cell: { borderRadius: 2, overflow: 'hidden', backgroundColor: colors.surfaceLight },
+  g3Cell: { borderRadius: G3_RADIUS, overflow: 'hidden', backgroundColor: colors.surfaceLight },
+  // Subtle depth so a photo tile reads as a surface, not a flat cut-out: the
+  // imagery darkens a touch toward the bottom edge (grounding) and any overlay
+  // text gains a legible base. Kept faint (≤0.22) so bright art stays bright.
+  tileVignette: { ...StyleSheet.absoluteFillObject },
 
   // Horizontal song rail.
-  g3Rail: { marginTop: 6, marginBottom: 2 },
-  g3RailHead: { paddingHorizontal: 4, paddingBottom: 8 },
-  g3RailHeadText: { color: colors.text, fontSize: 16, fontWeight: '800', letterSpacing: -0.3 },
+  g3Rail: { marginTop: 20, marginBottom: 16 },
+  g3RailHead: { paddingHorizontal: 4, paddingTop: 2, paddingBottom: 13 },
+  g3RailHeadText: { color: colors.text, fontSize: 22, fontWeight: '900', letterSpacing: -0.5 },
   g3RailRow: { gap: 7, paddingRight: 8 },
   g3RailCard: { width: G3_COL },
-  g3RailArt: { width: G3_COL, height: G3_COL, borderRadius: 2, overflow: 'hidden', backgroundColor: colors.surfaceLight },
-  g3RailCardTitle: { color: colors.text, fontSize: 13, fontWeight: '600', letterSpacing: -0.2, marginTop: 7 },
+  g3RailArt: { width: G3_COL, height: G3_COL, borderRadius: G3_RADIUS, overflow: 'hidden', backgroundColor: colors.surfaceLight },
+  g3RailCardTitle: { color: colors.text, fontSize: 14, fontWeight: '800', letterSpacing: -0.2, marginTop: 7 },
   g3RailCardArtist: { color: colors.textSecondary, fontSize: 11, fontWeight: '500', marginTop: 2 },
+  // Lifts the song-square stream count above the title bar in the (orphaned) minimal variant.
+  songStatRaised: { bottom: 26 },
 
   // Sound card (songquad) — a titled menu of song rows, sized like the reel.
   g3ScCard: { padding: 6 },
   g3ScHead: { paddingHorizontal: 2, paddingBottom: 6, marginBottom: 2, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
-  g3ScHeadText: { color: colors.text, fontSize: 15, fontWeight: '800', letterSpacing: -0.2 },
+  g3ScHeadText: { color: colors.text, fontSize: 15, fontWeight: '900', letterSpacing: -0.2 },
   g3ScList: { flex: 1 },
   g3ScRow: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 2, flex: 1 },
   g3ScRowActive: { backgroundColor: colors.text + '14' },
   g3ScRowDivider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
-  g3ScArt: { width: 34, height: 34, borderRadius: 3, overflow: 'hidden', backgroundColor: colors.surface },
+  g3ScArt: { width: 34, height: 34, borderRadius: RADIUS.sm, overflow: 'hidden', backgroundColor: colors.surface },
   g3ScArtActive: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.4)' },
   g3ScRowText: { flex: 1, minWidth: 0 },
-  g3ScRowTitle: { color: colors.text, fontSize: 12, fontWeight: '700' },
+  g3ScRowTitle: { color: colors.text, fontSize: 14, fontWeight: '800' },
   g3ScRowArtist: { color: colors.textSecondary, fontSize: 10.5, marginTop: 1 },
 });

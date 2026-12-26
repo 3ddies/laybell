@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
@@ -23,6 +23,15 @@ const GOALS: Goal[] = [
 // new day's goals bring the card back).
 const DISMISS_KEY = 'dailyBadges:dismissed';
 
+// Session caches so the card paints its FINAL state the instant it mounts, instead of
+// popping in (and shoving the grid down) a frame or two after its async loads resolve —
+// that async gap, plus the spinner->rows swap, is what made it appear choppily. The
+// values seed component state synchronously; they refresh quietly in the background.
+let metricsCache: BadgeMetrics | null = null;
+let metricsCacheAt = 0;
+let dismissedDayCache: string | null = null;
+let dismissCacheLoaded = false;
+
 // Shown on the signed-in user's OWN profile once the account-setup checklist is
 // complete (see ProfileCompletion): the next TODO list — the day's badge goals and
 // progress. Loads its own metrics because ProfileContext doesn't surface them.
@@ -30,46 +39,56 @@ function DailyBadgesBase({ onSeeAll }: { onSeeAll: () => void }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
-  const [metrics, setMetrics] = useState<BadgeMetrics | null>(null);
-  const [dismissed, setDismissed] = useState(false);
-  const [hydrated, setHydrated] = useState(false);
+  const today = new Date().toDateString();
+  const [metrics, setMetrics] = useState<BadgeMetrics | null>(metricsCache);
+  const [dismissed, setDismissed] = useState(dismissCacheLoaded && dismissedDayCache === today);
+  // "hydrated" = we KNOW the dismissal state (from cache, or once the read resolves).
+  const [hydrated, setHydrated] = useState(dismissCacheLoaded);
 
+  // Metrics refresh quietly; the cache seeds the first paint, and we only re-fetch when
+  // it's missing or stale, so a remount (e.g. FlashList re-mounting its header on a
+  // scroll-to-top) reuses the cache and never flashes.
   useEffect(() => {
+    if (metricsCache && Date.now() - metricsCacheAt < 60_000) return;
     let alive = true;
     (async () => {
       try {
         const s = await fetchBadgeState();
-        if (alive && s) setMetrics(computeMetrics(s));
+        if (s) { const m = computeMetrics(s); metricsCache = m; metricsCacheAt = Date.now(); if (alive) setMetrics(m); }
       } catch {}
     })();
     return () => { alive = false; };
   }, []);
 
-  // Restore a dismissal made earlier today (don't flash the card before we know).
+  // Restore a dismissal made earlier today (don't flash the card before we know). Read
+  // once per session, then served from cache so later mounts decide synchronously.
   useEffect(() => {
+    if (dismissCacheLoaded) return;
     let alive = true;
     (async () => {
-      try {
-        const v = await AsyncStorage.getItem(DISMISS_KEY);
-        if (alive && v === new Date().toDateString()) setDismissed(true);
-      } catch {}
-      if (alive) setHydrated(true);
+      try { dismissedDayCache = await AsyncStorage.getItem(DISMISS_KEY); } catch {}
+      dismissCacheLoaded = true;
+      if (alive) { setDismissed(dismissedDayCache === today); setHydrated(true); }
     })();
     return () => { alive = false; };
-  }, []);
+  }, [today]);
 
   const handleClose = useCallback(() => {
     setDismissed(true);
-    AsyncStorage.setItem(DISMISS_KEY, new Date().toDateString()).catch(() => {});
+    dismissedDayCache = new Date().toDateString();
+    dismissCacheLoaded = true;
+    AsyncStorage.setItem(DISMISS_KEY, dismissedDayCache).catch(() => {});
   }, []);
 
   const done = metrics ? GOALS.filter((g) => g.value(metrics) >= g.target).length : 0;
   const pct = done / GOALS.length;
   const allDone = !!metrics && done === GOALS.length;
 
-  // Exit the dropdown once every daily badge is earned (all goals complete), once it's
-  // been closed for the day, or until that stored dismissal has been read.
-  if (!hydrated || dismissed || allDone) return null;
+  // Render ONLY once fully decided — the dismissal is known AND metrics have loaded — and
+  // only when there's something to show. So the card appears already complete (never a
+  // spinner that fills in and shifts the page, never a pop-in that then vanishes). On a
+  // reopen the caches make all of this synchronous, so it's simply there, in place.
+  if (!hydrated || !metrics || dismissed || allDone) return null;
 
   return (
     <View style={styles.wrap}>
@@ -88,25 +107,21 @@ function DailyBadgesBase({ onSeeAll }: { onSeeAll: () => void }) {
         <LinearGradient colors={GRADIENTS.primaryWarm as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={[styles.fill, { width: `${Math.round(pct * 100)}%` }]} />
       </View>
 
-      {!metrics ? (
-        <View style={styles.loading}><ActivityIndicator color={colors.background} /></View>
-      ) : (
-        <View style={styles.rows}>
-          {GOALS.map((g) => {
-            const cur = g.value(metrics);
-            const complete = cur >= g.target;
-            return (
-              <View key={g.id} style={styles.row}>
-                <View style={[styles.rowIcon, complete && styles.rowIconDone]}>
-                  <Ionicons name={complete ? 'checkmark' : g.icon} size={17} color={complete ? '#fff' : colors.background} />
-                </View>
-                <Text style={styles.rowLabel} numberOfLines={1}>{t(`dailyBadges.goal.${g.id}`)}</Text>
-                <Text style={[styles.rowCount, complete && styles.rowCountDone]}>{Math.min(cur, g.target)}/{g.target}</Text>
+      <View style={styles.rows}>
+        {GOALS.map((g) => {
+          const cur = g.value(metrics);
+          const complete = cur >= g.target;
+          return (
+            <View key={g.id} style={styles.row}>
+              <View style={[styles.rowIcon, complete && styles.rowIconDone]}>
+                <Ionicons name={complete ? 'checkmark' : g.icon} size={17} color={complete ? '#fff' : colors.background} />
               </View>
-            );
-          })}
-        </View>
-      )}
+              <Text style={styles.rowLabel} numberOfLines={1}>{t(`dailyBadges.goal.${g.id}`)}</Text>
+              <Text style={[styles.rowCount, complete && styles.rowCountDone]}>{Math.min(cur, g.target)}/{g.target}</Text>
+            </View>
+          );
+        })}
+      </View>
 
       <TouchableOpacity style={styles.seeAll} onPress={onSeeAll} activeOpacity={0.7} accessibilityRole="button">
         <Text style={styles.seeAllText}>{t('dailyBadges.seeAll')}</Text>
@@ -133,7 +148,6 @@ const makeStyles = (colors: ThemePalette) => StyleSheet.create({
   closeBtn: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background + '1F' },
   track: { height: 5, borderRadius: 3, backgroundColor: colors.background + '26', overflow: 'hidden', marginTop: SPACING.sm },
   fill: { height: '100%', borderRadius: 3 },
-  loading: { paddingVertical: SPACING.lg, alignItems: 'center' },
   rows: { marginTop: SPACING.md, gap: SPACING.sm },
   row: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
   rowIcon: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background + '1F' },

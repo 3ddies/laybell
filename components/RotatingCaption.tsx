@@ -39,6 +39,12 @@ type Props = {
   /** Font weights, so a caller (the Explore hero) can run heavier text than the feed default. */
   titleWeight?: TextStyle['fontWeight'];
   descWeight?: TextStyle['fontWeight'];
+  /**
+   * Explore-hero styling: the "…" expand control gets balanced vertical spacing so
+   * it sits cleanly under the description, instead of the feed's tight -8 pull-up
+   * that read as awkward on the larger hero.
+   */
+  hero?: boolean;
 };
 
 const COLLAPSED_LINES = 2;
@@ -60,13 +66,17 @@ const BOX_H = Math.max(TITLE_LINE, DESC_LINE) * COLLAPSED_LINES;
 const HOLD_MS = 8200;
 const FADE_MS = 520;
 
-export default function RotatingCaption({ title, caption, tags, active = true, titleWeight, descWeight }: Props) {
+export default function RotatingCaption({ title, caption, tags, active = true, titleWeight, descWeight, hero = false }: Props) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const [expanded, setExpanded] = useState(false);
   // Real line count of the UNCLAMPED description, from the hidden measuring copy
   // below. 0 until it has been laid out once.
   const [descLines, setDescLines] = useState(0);
+  // Same, for the title (hero only) — so the crossfade box can hug the actual text
+  // (a 1-line title shouldn't reserve a phantom 2nd line) and the "…" rides up to
+  // sit just under whichever half is taller, instead of a fixed 2-line slot.
+  const [titleLines, setTitleLines] = useState(0);
   // Which half is currently on top. Only drives pointerEvents — without it the
   // faded-out description still eats taps meant for the title underneath, so a
   // @mention nobody can see would swallow a tap on the card.
@@ -148,41 +158,70 @@ export default function RotatingCaption({ title, caption, tags, active = true, t
 
   const isLong = descLines > COLLAPSED_LINES;
 
+  // Hero: hug the real content. The box is as tall as the TALLER of the (clamped)
+  // title and the shown description, so a 1-line title doesn't reserve a phantom
+  // 2nd line and the "…" below rides up to sit just under the text. Before either
+  // is measured we reserve the full two lines, so the box only ever shrinks to fit
+  // (never grows and shoves the grid down). Non-hero keeps the fixed BOX_H.
+  const titleShown = Math.min(titleLines || COLLAPSED_LINES, COLLAPSED_LINES);
+  const descShown = Math.min(descLines || COLLAPSED_LINES, COLLAPSED_LINES);
+  const heroBoxH = Math.max(titleShown * TITLE_LINE, descShown * DESC_LINE);
+
+  // Hero: the "…" rides the crossfade — it tracks the bottom of whichever half is
+  // showing, sliding up as the (shorter, higher) description fades in and back down
+  // for the taller title. It shares the native-driven `fade` value (a transform, so
+  // native-driver-safe), so the slide costs no JS-thread work.
+  const moreShiftY = fade.interpolate({
+    inputRange: [0, 1],
+    outputRange: [titleShown * TITLE_LINE - heroBoxH, descShown * DESC_LINE - heroBoxH],
+  });
+  const moreControl = (
+    <TouchableOpacity
+      onPress={() => setExpanded(true)}
+      hitSlop={{ top: 12, bottom: 12, left: 14, right: 14 }}
+      accessibilityRole="button"
+      accessibilityLabel={t('share.more')}
+    >
+      <Text style={hero ? styles.heroMore : styles.moreBtn}>…</Text>
+    </TouchableOpacity>
+  );
+
   return (
-    <View style={styles.wrap}>
-      <View style={styles.box}>
+    <View style={[styles.wrap, hero && styles.heroWrap]}>
+      <View style={[styles.box, hero && { height: heroBoxH }]}>
         {/* Measures the description UNCLAMPED, to learn whether it genuinely
             overflows two lines. Estimating that from character count is wrong on
             both sides — a wide phone, one long word, an emoji — and the cost is
             a single extra text layout on the rarest post type there is. First in
             the tree so it sits beneath the two real layers. */}
         <Text
-          style={[styles.desc, descWeightStyle, styles.measure]}
+          style={[styles.desc, descWeightStyle, hero && styles.descHeroSize, styles.measure]}
           onTextLayout={(e) => setDescLines(e.nativeEvent.lines.length)}
         >
           {caption}
         </Text>
+        {/* Hero only: the same unclamped trick for the title, so the box can hug a
+            1-line title instead of always reserving two. */}
+        {hero && (
+          <Text
+            style={[titleStyle, styles.measure]}
+            onTextLayout={(e) => setTitleLines(e.nativeEvent.lines.length)}
+          >
+            {title}
+          </Text>
+        )}
         <Animated.View style={[styles.layer, { opacity: titleOpacity }]} pointerEvents="none">
           <Text style={titleStyle} numberOfLines={COLLAPSED_LINES}>{title}</Text>
         </Animated.View>
         <Animated.View style={[styles.layer, { opacity: fade }]} pointerEvents={showing === 1 ? 'auto' : 'none'}>
-          <MentionText style={[styles.desc, descWeightStyle]} numberOfLines={COLLAPSED_LINES} text={caption} />
+          <MentionText style={[styles.desc, descWeightStyle, hero && styles.descHeroSize]} numberOfLines={COLLAPSED_LINES} text={caption} />
         </Animated.View>
       </View>
       {(isLong || hasTags) && (
         <View style={styles.row}>
-          {isLong && (
-            <TouchableOpacity
-              onPress={() => setExpanded(true)}
-              hitSlop={{ top: 12, bottom: 12, left: 14, right: 14 }}
-              accessibilityRole="button"
-              // Reuses the share sheet's key, which is the bare word "More" in
-              // every locale — the right label for a glyph that has none.
-              accessibilityLabel={t('share.more')}
-            >
-              <Text style={styles.moreBtn}>…</Text>
-            </TouchableOpacity>
-          )}
+          {isLong && (hero
+            ? <Animated.View style={{ transform: [{ translateY: moreShiftY }] }}>{moreControl}</Animated.View>
+            : moreControl)}
           {tags}
         </View>
       )}
@@ -192,6 +231,9 @@ export default function RotatingCaption({ title, caption, tags, active = true, t
 
 const makeStyles = (colors: ThemePalette) => StyleSheet.create({
   wrap: { paddingHorizontal: SPACING.md, paddingTop: SPACING.sm },
+  // On the explore hero the caption gets more air: it reads as the video's title block
+  // rather than being mushed between the clip and the first row of tiles.
+  heroWrap: { paddingTop: SPACING.md - 1, paddingBottom: SPACING.xs },
   // Fixed height so the crossfade never resizes the card: a one-line title and a
   // two-line description swap inside the same box, and the feed below stays
   // exactly where it was.
@@ -204,6 +246,9 @@ const makeStyles = (colors: ThemePalette) => StyleSheet.create({
   measure: { position: 'absolute', left: 0, right: 0, top: 0, opacity: 0 },
   title: { color: colors.text, fontSize: 20, lineHeight: TITLE_LINE, fontWeight: '700', letterSpacing: -0.5 },
   desc: { color: colors.text, fontSize: 14, lineHeight: DESC_LINE, fontWeight: '400' },
+  // Hero only: a slightly smaller description (13px) than the ordinary 14px feed caption.
+  // lineHeight stays DESC_LINE so the box math is unaffected; weight comes from descWeight.
+  descHeroSize: { fontSize: 13 },
   descUnderTitle: { marginTop: 2 },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: 2 },
   moreBtn: {
@@ -216,4 +261,8 @@ const makeStyles = (colors: ThemePalette) => StyleSheet.create({
   },
   // The collapse control shown once the description has been expanded.
   lessBtn: { color: colors.textTertiary, fontSize: 13, fontWeight: '700', paddingRight: SPACING.xs },
+  // Explore hero: the same "…" expand control, but with balanced spacing above and
+  // below so it sits cleanly beneath the description. The feed's moreBtn yanks it up
+  // -8 to hug a tight feed row, which read as cramped on the taller hero.
+  heroMore: { color: colors.textTertiary, fontSize: 18, lineHeight: 16, fontWeight: '700', paddingRight: SPACING.xs, marginTop: -4, marginBottom: 3 },
 });

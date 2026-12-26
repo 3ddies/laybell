@@ -14,6 +14,7 @@ import { useCallback, useEffect, useMemo, useState, useRef, type ReactElement } 
 import { FlashList } from '@shopify/flash-list';
 import Reanimated from 'react-native-reanimated';
 import PagerView from 'react-native-pager-view';
+import { GestureDetector } from 'react-native-gesture-handler';
 import { orderProfileTabs, tabContent } from '../../lib/profileTabOrder';
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
@@ -142,7 +143,7 @@ export default function PublicProfileScreen() {
 
   // The profile card + tab strip scroll away as the active tab's feed scrolls —
   // one absolute header layer, native-driver scroll-linked (useScrollAwayHeader).
-  const { onScrollForTab, onOverlayLayout, overlayH, headerStyle, setTabRef, pinOthersTo } = useScrollAwayHeader(TAB_KEYS, activeTab);
+  const { onScrollForTab, onOverlayLayout, overlayH, headerStyle, setTabRef, pinOthersTo, headerPan } = useScrollAwayHeader(TAB_KEYS, activeTab);
 
   // This screen writes its own follow row (it owns the follower count and the
   // private-post visibility that depend on it), so it has to tell the shared
@@ -250,7 +251,12 @@ export default function PublicProfileScreen() {
     const i = Math.max(0, orderedKeys.indexOf(activeTab));
     if (i !== pagerPosRef.current) {
       pagerPosRef.current = i;
-      pagerRef.current?.setPage(i);
+      // This effect only fires for a TAP or deep link (a swipe moves the pager
+      // itself and writes activeTab back via onPageSelected, where i already
+      // matches). A tap should land instantly — tabs are peers, no travel — so
+      // use setPageWithoutAnimation; the finger-driven swipe keeps PagerView's
+      // own native slide.
+      pagerRef.current?.setPageWithoutAnimation(i);
     }
   }, [activeTab, orderedKeys]);
 
@@ -1001,7 +1007,8 @@ export default function PublicProfileScreen() {
           scrolls (useScrollAwayHeader) — one absolute layer, clipped by the body
           wrapper's overflow:hidden at the nav bar. */}
       <View style={styles.body}>
-      <Reanimated.View onLayout={onOverlayLayout} style={[styles.headerOverlay, headerStyle]}>
+      <GestureDetector gesture={headerPan}>
+      <Reanimated.View onLayout={onOverlayLayout} style={[styles.headerOverlay, headerStyle]} pointerEvents="box-none">
       {/* Banner — tinted by the owner's chosen profile theme (gated by their tier) */}
       <LinearGradient colors={bannerColors} style={styles.banner}>
         <View style={styles.avatarWrap}>
@@ -1188,12 +1195,13 @@ export default function PublicProfileScreen() {
         />
       </View>
       </Reanimated.View>
+      </GestureDetector>
 
-      {/* Sub-tab pages — ALL stay mounted and laid out at full size; switching
-          just flips which one is visible, so it is INSTANT. The old full-width
-          slide was removed: it swept the whole profile body (banner + grid)
-          across a white gap, which read as a glitchy "page refresh / flash" on
-          every tab tap. An instant swap of already-rendered pages is clean. */}
+      {/* Sub-tab pages — ALL stay mounted at full size (offscreenPageLimit), so
+          none re-paints on reveal and there is no white gap to flash. A SWIPE
+          rides PagerView's own native, finger-tracked slide between the mounted
+          pages; a tab TAP lands instantly (setPageWithoutAnimation in the effect
+          above) — tabs are peers, so a tap shouldn't animate travel. */}
       <PagerView
         ref={pagerRef}
         style={styles.pager}

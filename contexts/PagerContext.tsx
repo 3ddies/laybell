@@ -119,6 +119,15 @@ export function isSwipeTap(): boolean {
   return swipingNow || Date.now() - lastSwipeEndAt < SWIPE_TAP_GRACE_MS;
 }
 
+// Bump the swipe-tap grace WITHOUT flipping the swipe flag. For a gesture surface that
+// wants a horizontal drag to swallow a stray tap even on moves it DOESN'T end up
+// claiming as a full swipe (e.g. the profile sub-tab pan over a list of track rows): a
+// small/diagonal drag that never captures still shouldn't play the song it slid over.
+// Self-expiring (grace window) so there's no flag to get stuck on if no release fires.
+export function noteSwipeActivity() {
+  lastSwipeEndAt = Date.now();
+}
+
 export function guardPress(fn?: () => void): (() => void) | undefined {
   if (!fn) return undefined;
   return () => { if (isSwipeTap()) return; fn(); };

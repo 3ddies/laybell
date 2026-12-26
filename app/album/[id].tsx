@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, FlatList, Alert, TextInput, Modal, ScrollView,
   KeyboardAvoidingView, TouchableWithoutFeedback, Keyboard, Platform,
@@ -62,7 +62,7 @@ const DRAG_ROW_H = 64;
 const GOLD = '#FFC53D'; // the feature-pin gold (matches the story pinned-comment pin)
 
 export default function AlbumScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, autoplay } = useLocalSearchParams<{ id: string; autoplay?: string }>();
   const router = useRouter();
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -124,6 +124,18 @@ export default function AlbumScreen() {
       id: t.post!.id, uri: t.post!.media_url,
       caption: trackTitle(t), artist: artist?.display_name ?? '', cover: t.post!.cover_url,
     }));
+
+  // Opened from Explore with ?autoplay=1 → start the album at its first track, once the
+  // tracks have loaded. The ref keeps it from re-firing on later re-renders (edits, etc.).
+  const autoPlayedRef = useRef(false);
+  useEffect(() => {
+    if (!autoplay || autoPlayedRef.current) return;
+    const q = queue();
+    if (!q.length) return;
+    autoPlayedRef.current = true;
+    playQueue(q, 0);
+    expand();
+  }, [autoplay, tracks]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const isActiveTrack = (item: AlbumTrack) => !!item.post?.id && currentTrack?.id === item.post?.id;
 

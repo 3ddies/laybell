@@ -111,12 +111,19 @@ const makeStyles = (colors: ThemePalette) => StyleSheet.create({
     width: 24, height: 24, borderRadius: RADIUS.full,
     alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceLight,
   },
-  row: { gap: SPACING.sm, paddingHorizontal: SPACING.xs },
+  // paddingVertical leaves room for the cards' soft shadow so the list doesn't
+  // clip it top/bottom.
+  row: { gap: SPACING.sm, paddingHorizontal: SPACING.xs, paddingVertical: 10 },
   // 148, not 132: the pill below is content-sized now, and "Follow back" needs
   // room to sit on one line without the card squeezing it.
+  //
+  // A soft lift (shadow) + rounder corners stops the white card from vanishing
+  // into the near-white canvas — the "flat" look. Kept faint (0.10) for the
+  // Instagram-clean light theme; harmless on dark.
   card: {
     width: 148, padding: SPACING.md, alignItems: 'center', gap: 6,
-    backgroundColor: colors.surfaceLight, borderRadius: RADIUS.md, borderWidth: 1, borderColor: colors.border,
+    backgroundColor: colors.surfaceLight, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: colors.border,
+    shadowColor: '#000', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.1, shadowRadius: 8, elevation: 3,
   },
   cardText: { alignItems: 'center', gap: 6 },
   name: { color: colors.text, fontSize: 13, fontWeight: '700', textAlign: 'center' },

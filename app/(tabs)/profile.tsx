@@ -17,13 +17,11 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { useCallback, useEffect, useMemo, useState, useRef, type ReactElement } from 'react';
 import { FlashList } from '@shopify/flash-list';
-import Reanimated, { useSharedValue, useAnimatedStyle, withTiming, Easing as ReaEasing } from 'react-native-reanimated';
-import { useScrollAwayHeader } from '../../hooks/useScrollAwayHeader';
 import { orderProfileTabs, tabContent } from '../../lib/profileTabOrder';
 import { supabase } from '../../lib/supabase';
 import { tabTick } from '../../lib/haptics';
 import { usePostOptions } from '../../contexts/PostOptionsContext';
-import { useTabSwipeControl } from '../../contexts/PagerContext';
+import { useTabSwipeControl, noteTabSwipe, noteSwipeActivity } from '../../contexts/PagerContext';
 import { useProfile } from '../../contexts/ProfileContext';
 import { usePremium } from '../../contexts/PremiumContext';
 import { type FeaturedItem, resolveFeatured } from '../../lib/musicFeatured';
@@ -102,9 +100,6 @@ const PROFILE_HEADER = { id: '__profile', __profileHeader: true };
 const EMPTY_ROW = { id: '__empty', __empty: true };
 const gridKey = (item: any) => item.id;
 const gridItemType = (item: any) => (item.__header ? 'header' : item.__empty ? 'empty' : 'tile');
-// FlashList wrapped as a Reanimated component so the pinned header's UI-thread
-// scroll handler can attach to the grids (same as the visited-profile screen).
-const AnimatedFlashList = Reanimated.createAnimatedComponent(FlashList);
 const spanGridHeader = (layout: { span?: number }, item: any) => { if (item.__profileHeader || item.__header || item.__empty) layout.span = 3; };
 
 
@@ -275,6 +270,106 @@ export default function ProfileScreen() {
   // other sub-tabs (pager off there, so nothing fights).
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
+
+  // Cross-tab header sync. Every sub-tab is its own native list that scrolls its
+  // own copy of the profile card (so dragging the card scrolls natively). Without
+  // this, switching tabs would snap the shared card to whatever offset that tab
+  // was last left at — the "jumpy" swap. So we keep a ref + live scroll offset for
+  // each list, measure the card's height, and on a switch pre-scroll the incoming
+  // (still-invisible) list to the SAME header offset we're leaving, clamped to the
+  // card height. The card stays visually put; only the content under it changes.
+  const listRefs = useRef<Record<string, any>>({});
+  const scrollOffsets = useRef<Record<string, number>>({});
+  const cardHeightRef = useRef(0);
+  // Card height as state too, so the ScrollView tabs' stable minHeight (below) can
+  // react once it's measured. Measured once, then constant.
+  const [cardH, setCardH] = useState(0);
+  const setListOffset = (key: string, y: number) => {
+    const r = listRefs.current[key];
+    if (!r) return;
+    if (typeof r.scrollToOffset === 'function') r.scrollToOffset({ offset: y, animated: false });
+    else if (typeof r.scrollTo === 'function') r.scrollTo({ y, animated: false });
+  };
+  // ── Sub-tab pager: instant, clean tab switching ────────────────────────────
+  // Tab changes — tap OR swipe — are a pure opacity swap: setActiveTab, and the
+  // pages (all mounted, stacked, absolutely filling the body) flip opacity. NO
+  // transform is ever animated, so nothing can shift or glitch the page. The
+  // underline glides to the new tab and a light haptic ticks on commit; that is
+  // the only motion. The PanResponder below detects a swipe only to pick the
+  // neighbouring tab, then hands off to the same instant switch a tap uses.
+  const tickedRef = useRef(false); // one commit haptic per gesture
+  // Pre-align the incoming tab's scroll with the one we're leaving so the shared
+  // card doesn't jump vertically across the swap. Positions the list while it is
+  // still hidden — no flash.
+  //  - card still (partly) on screen  -> same offset, card doesn't move
+  //  - card already scrolled away      -> keep the incoming tab's own scroll,
+  //    only collapsing it to "card just gone" (H) if it was still showing its card
+  const syncIncoming = (nextKey: string) => {
+    const cur = activeTabRef.current;
+    if (nextKey === cur) return;
+    const from = scrollOffsets.current[cur] ?? 0;
+    const incoming = scrollOffsets.current[nextKey] ?? 0;
+    const H = cardHeightRef.current;
+    let target: number;
+    if (H <= 0) target = from;
+    else if (from >= H) target = incoming >= H ? incoming : H;
+    else target = from;
+    setListOffset(nextKey, target);
+    scrollOffsets.current[nextKey] = target;
+  };
+  const pendingKeyRef = useRef<string | null>(null);
+  // Switch tabs instantly (tap, swipe, or programmatic) — pure opacity swap.
+  const switchTab = (nextKey: string) => {
+    if (nextKey === activeTabRef.current) { setActiveTab(nextKey); return; }
+    syncIncoming(nextKey);
+    pendingKeyRef.current = nextKey;
+    // A FlashList applies an imperative scroll BEFORE it paints, so a grid tab can be
+    // scrolled-to-match and revealed in the same commit with the card already in place.
+    // A plain ScrollView (Music / Playlists) does NOT reliably apply scrollTo in the
+    // same commit it's revealed — it flashes at its old offset and the card appears to
+    // shift the whole page. So for those tabs, scroll while still hidden, then reveal on
+    // the NEXT frame once the offset has taken (this is the lead time a swipe already
+    // gets from its grant pre-sync). Guarded so a quick follow-up tap wins.
+    if (nextKey === 'music' || nextKey === 'playlists') {
+      requestAnimationFrame(() => { if (pendingKeyRef.current === nextKey) setActiveTab(nextKey); });
+    } else {
+      setActiveTab(nextKey);
+    }
+  };
+
+  // A tab with little content can't scroll its card out of the way, so the sync above
+  // would have nowhere to hold the card and it would snap back on a switch. Fix: pad
+  // every list with a bottom spacer tall enough that the card can ALWAYS fully scroll
+  // away (content-below-the-card + spacer >= one viewport). The spacer shrinks to 0
+  // once a tab has enough real content, so long tabs get no trailing empty space. It
+  // defaults to a FULL viewport (fully collapsible) until a list reports its size — so
+  // even a never-scrolled, nearly-empty tab can be held in sync and never snaps.
+  const [viewportH, setViewportH] = useState(0);
+  // Body width = how far a page travels when it slides on a swipe. Mirrored to a
+  // ref so the once-built PanResponder below reads the live measured width (not a
+  // 0 it captured at first render) — keeps the finger-track denominator identical
+  // to the pages' translateX denominator.
+  const [viewportW, setViewportW] = useState(0);
+  const viewportWRef = useRef(0);
+  viewportWRef.current = viewportW;
+  const [footers, setFooters] = useState<Record<string, number>>({});
+  const footerFor = (key: string) => footers[key] ?? viewportH;
+  const handleListScroll = (key: string, e: any) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    scrollOffsets.current[key] = contentOffset.y;
+    // Music/Playlists (ScrollView) size themselves with a STABLE minHeight, not a
+    // recomputed footer — so there is nothing to compute here, and nothing that can
+    // change content height mid-switch and snap the grid.
+    if (key === 'music' || key === 'playlists') return;
+    const vp = layoutMeasurement?.height || viewportH;
+    if (vp > 0 && contentSize) {
+      const curFooter = footerFor(key);
+      const belowReal = contentSize.height - curFooter - cardHeightRef.current;
+      const need = Math.max(0, vp - belowReal);
+      if (Math.abs(curFooter - need) > 1) setFooters((f) => ({ ...f, [key]: need }));
+    }
+  };
+
   const setTabSwipe = useTabSwipeControl();
   // True while a fling gesture owns the touch — the activeTab effect below must
   // NOT re-enable the pager mid-gesture (stepping INTO Posts would let it grab
@@ -353,42 +448,30 @@ export default function ProfileScreen() {
     // and stays correct; a user switch animates via the effect below.
     if (key === activeTab) { underlineX.setValue(x); underlineW.setValue(width); }
   };
-  useEffect(() => {
-    const L = tabLayouts.current[activeTab];
+  // Glide the underline to a tab's measured box (taps, settle landings, external
+  // switches). Non-native (it's x + width), but it's a tiny bar so JS is fine.
+  const animateUnderlineTo = (key: string) => {
+    const L = tabLayouts.current[key];
     if (!L) return; // not measured yet — onTabLayout snaps it when it lands
     Animated.parallel([
       Animated.timing(underlineX, { toValue: L.x, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: false }),
       Animated.timing(underlineW, { toValue: L.w, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: false }),
     ]).start();
+  };
+  useEffect(() => {
+    animateUnderlineTo(activeTab); // glide to the new tab on every switch
   }, [activeTab]);
 
-  // Sub-tab content: the profile card is a PINNED layer on top (scroll-away via
-  // useScrollAwayHeader) and the grids SLIDE under it on a switch — the exact
-  // structure the visited-profile screen uses, where the slide works. The card is
-  // no longer row-0 of each list, so sliding the grids never scrambles it. It's a
-  // DRIVEN slide (eased on each switch, not finger-tracked): this profile is woven
-  // into the app's main-tab swipe and can't host a sub-tab pager that would fight
-  // it, so the fling-stepper still picks the tab and the strip eases to it. The
-  // hook's on-switch sync pins the header's position so only the grid changes.
-  const { onScrollForTab, onOverlayLayout, overlayH, headerStyle, setTabRef } = useScrollAwayHeader(TAB_KEYS, activeTab);
-  const [pagerW, setPagerW] = useState(() => Dimensions.get('window').width);
-  const slideX = useSharedValue(0);
-  const slideStyle = useAnimatedStyle(() => ({ transform: [{ translateX: slideX.value }] }));
-  const slideIndex = Math.max(0, orderedKeys.indexOf(activeTab));
-  const slideReadyRef = useRef(false);
-  const prevSlideTabRef = useRef(activeTab);
-  useEffect(() => {
-    const target = -slideIndex * pagerW;
-    const tabChanged = prevSlideTabRef.current !== activeTab;
-    prevSlideTabRef.current = activeTab;
-    // Ease only on a real switch; snap on first layout / width / reorder changes.
-    if (tabChanged && slideReadyRef.current) {
-      slideX.value = withTiming(target, { duration: 300, easing: ReaEasing.out(ReaEasing.cubic) });
-    } else {
-      slideX.value = target;
-    }
-    slideReadyRef.current = true;
-  }, [activeTab, slideIndex, pagerW]);
+  // Sub-tab content lives in ONE native list at a time, and the profile card is
+  // that list's HEADER (FlashList ListHeaderComponent / ScrollView first child).
+  // So a drag anywhere on the card is the list's OWN native scroll — as smooth as
+  // the home feed, real momentum, no faked gesture (the old pinned-overlay layer
+  // could not be natively scrolled, which is what felt jumpy). Only the active tab
+  // is mounted; StorybookShelf seeds from a module cache, so switching paints the
+  // card instantly. Switching a sub-tab swaps the list (an instant swap — the old
+  // side-slide is gone, since a per-list card can't slide without scrambling). The
+  // card's user-info block still declares itself out of the horizontal sub-tab
+  // gesture (hRailTouchRef), so a side-swipe there does nothing.
 
   // While a finger is on ANY horizontal rail inside the page — the tabs pill
   // row, the albums shelf — the page responder stands down so the rail scrolls
@@ -416,64 +499,71 @@ export default function ProfileScreen() {
   // under Fabric without a device to prove it. This is the same set/clear the
   // tabs row has shipped with.
   const hRailTouchRef = useRef(false);
-  // One step per gesture — armed on grant, spent the moment a step fires.
-  const swipeFiredRef = useRef(false);
-
-  // Step the sub-tab for a decisive horizontal gesture. On Posts, rightward
-  // moves never reach here (the outer pager owns the live exit drag); the
-  // navigate('music') branch is only a release-time safety net.
-  const stepForGesture = (dx: number, allowExit: boolean) => {
-    const keys = orderedKeysRef.current;
-    const idx = keys.indexOf(activeTabRef.current);
-    if (dx < 0) {
-      if (idx < keys.length - 1) { swipeFiredRef.current = true; setActiveTab(keys[idx + 1]); }
-    } else if (idx === 0) {
-      // Swipe-driven exit to the Music tab (release-time fallback when the outer
-      // pager didn't claim the drag) — tick like any swipe landing on a new tab.
-      if (allowExit) { swipeFiredRef.current = true; tabTick(); (navigation as any).navigate('music'); }
-    } else {
-      swipeFiredRef.current = true; setActiveTab(keys[idx - 1]);
-    }
-  };
-
   const pageHealthRef = useRef<PageHealthMeterHandle>(null);
   const pageSwipePan = useRef(PanResponder.create({
     // Forgiving dominance bar (1.25×) so slightly diagonal side-swipes register.
     // On Posts, rightward moves are left to the OUTER pager (the live exit
     // drag) — claiming them here would kill its finger tracking.
-    onMoveShouldSetPanResponder: (_e, g) =>
-      Platform.OS !== 'android' && // Android: stepper never claims — pager owns swipes, sub-tabs are taps
-      !hRailTouchRef.current &&
-      !(activeTabRef.current === 'posts' && g.dx > 0) &&
-      Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 1.25,
+    onMoveShouldSetPanResponder: (_e, g) => {
+      // Any horizontal-leaning drag over this screen — even one too small or too
+      // diagonal to claim below — arms the swipe-tap grace, so a track row the finger
+      // slides across or lifts on won't fire as a tap and play a song. iOS only; a rail
+      // already owns its own touches (hRailTouchRef).
+      if (Platform.OS !== 'android' && !hRailTouchRef.current && Math.abs(g.dx) > 8 && Math.abs(g.dx) > Math.abs(g.dy)) {
+        noteSwipeActivity();
+      }
+      return Platform.OS !== 'android' && // Android: stepper never claims — pager owns swipes, sub-tabs are taps
+        !hRailTouchRef.current &&
+        !(activeTabRef.current === 'posts' && g.dx > 0) &&
+        Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 1.25;
+    },
     // A LEFTWARD step claimed on Posts must shut the outer pager off for the
     // rest of the gesture (same in-touch toggle the Music rails use), so it
-    // can't also start dragging; restored on release/terminate.
+    // can't also start dragging; restored when the gesture ends.
     onPanResponderGrant: () => {
-      swipeFiredRef.current = false;
       gestureActiveRef.current = true;
+      tickedRef.current = false;
+      // Pre-align both neighbours so whichever tab we land on, its card is already
+      // where the current one is — no vertical jump on the swap.
+      const keys = orderedKeysRef.current;
+      const i = Math.max(0, keys.indexOf(activeTabRef.current));
+      if (keys[i - 1]) syncIncoming(keys[i - 1]);
+      if (keys[i + 1]) syncIncoming(keys[i + 1]);
+      // Arm the app-wide swipe-tap guard (same one the main pager uses): a sub-tab
+      // swipe gliding over a TrackRow — or the finger lifting on the row it slid to —
+      // must NOT register as a tap and start playing that song. guardPress() in those
+      // rows swallows presses while this is armed and for a short grace after it ends.
+      noteTabSwipe(true);
       if (activeTabRef.current === 'posts') setTabSwipe(false);
     },
     // Once claimed, never surrender mid-gesture — a child stealing the responder
     // meant the release handler never ran and the swipe silently vanished.
     onPanResponderTerminationRequest: () => false,
-    // Fire the step the moment the gesture is DECISIVE (distance or flick) —
-    // not on finger lift — so the switch starts with no perceptible delay.
-    onPanResponderMove: (_e, g) => {
-      if (swipeFiredRef.current) return;
-      if (Math.abs(g.dx) < 40 && Math.abs(g.vx) < 0.3) return;
-      stepForGesture(g.dx, false);
-    },
+    // No per-frame work: the switch happens on release. A decisive drag (a flick,
+    // or a quarter-viewport) moves exactly one tab — left to the next, right to the
+    // previous — then hands off to the same instant switch a tap uses.
     onPanResponderRelease: (_e, g) => {
       gestureActiveRef.current = false;
-      if (swipeFiredRef.current === false && (Math.abs(g.dx) >= 40 || Math.abs(g.vx) >= 0.3)) {
-        stepForGesture(g.dx, true);
+      const W = viewportWRef.current || Dimensions.get('window').width;
+      const keys = orderedKeysRef.current;
+      const curIdx = Math.max(0, keys.indexOf(activeTabRef.current));
+      let dir = 0;
+      if (Math.abs(g.vx) > 0.3) dir = g.vx < 0 ? 1 : -1;
+      else if (Math.abs(g.dx) > W * 0.25) dir = g.dx < 0 ? 1 : -1;
+      const targetKey = dir !== 0 ? keys[curIdx + dir] : undefined;
+      // Ends the swipe-tap guard (keeps a short grace so the finger-up doesn't land
+      // as a tap on the row underneath).
+      noteTabSwipe(false);
+      if (targetKey) {
+        if (!tickedRef.current) { tabTick(); tickedRef.current = true; }
+        switchTab(targetKey);
       }
-      // Gesture over — hand the outer pager back if we ended up on Posts.
-      setTabSwipe(activeTabRef.current === 'posts');
+      // Restore the outer-pager handoff for whatever tab we ended on.
+      setTabSwipe((targetKey ?? activeTabRef.current) === 'posts');
     },
     onPanResponderTerminate: () => {
       gestureActiveRef.current = false;
+      noteTabSwipe(false);
       setTabSwipe(activeTabRef.current === 'posts');
     },
   })).current;
@@ -1043,7 +1133,11 @@ export default function ProfileScreen() {
     const first = header ? 1 : 0;
     const geo = inset ? GRID_INSET : GRID_BLEED;
     return (
-      <AnimatedFlashList
+      <FlashList
+        ref={(r) => { listRefs.current[key] = r; }}
+        onScroll={(e) => handleListScroll(key, e)}
+        scrollEventThrottle={16}
+        ListFooterComponent={<View style={{ height: footerFor(key) }} />}
         data={rows}
         numColumns={3}
         keyExtractor={gridKey}
@@ -1060,11 +1154,9 @@ export default function ProfileScreen() {
             onLongPress={onGridLongPress}
           />
         ))}
-        contentContainerStyle={[styles.pageContent, { paddingTop: overlayH }]}
+        ListHeaderComponent={renderProfileHeader()}
+        contentContainerStyle={styles.pageContent}
         showsVerticalScrollIndicator={false}
-        ref={setTabRef(key)}
-        onScroll={onScrollForTab(key)}
-        scrollEventThrottle={16}
         refreshControl={refreshControl}
         // Behave like the ScrollView this replaced: nothing anchors when the
         // first row or the posts above the screen change.
@@ -1091,7 +1183,26 @@ export default function ProfileScreen() {
   // drag the card or the grid, same smooth scroll, and the buttons still tap. It
   // used to be an absolute scroll-away overlay, which could not be dragged to scroll.
   const renderProfileHeader = () => (
-    <View style={styles.profileCard}>
+    <View
+      style={styles.profileCard}
+      onLayout={(e) => {
+        const h = e.nativeEvent.layout.height;
+        cardHeightRef.current = h;
+        if (Math.abs(h - cardH) > 1) setCardH(h);
+      }}
+    >
+      {/* The user-info block (banner → bio → buttons: everything ABOVE the tab
+          strip) declares itself OUT of the horizontal sub-tab gesture, exactly as
+          the rails do — a side-swipe on the user's info must do nothing, never
+          switch tabs (it was throwing the UI off). Set on touch start, cleared on
+          end AND cancel (cancel is load-bearing). Only touches hRailTouchRef;
+          vertical drag-to-scroll (headerPan) and taps are untouched. The tab strip
+          + grid stay swipeable — they live OUTSIDE this wrapper. */}
+      <View
+        onTouchStart={() => { hRailTouchRef.current = true; }}
+        onTouchEnd={() => { hRailTouchRef.current = false; }}
+        onTouchCancel={() => { hRailTouchRef.current = false; }}
+      >
       {/* Banner — tinted by the user's chosen profile theme (gated by tier) */}
       <LinearGradient colors={bannerColors} style={styles.banner}>
         <View style={styles.avatarWrap}>
@@ -1239,6 +1350,7 @@ export default function ProfileScreen() {
           item. It settles rather than oscillating: the pills cannot shrink, so a
           row too wide for the viewport still measures too wide and keeps
           scrolling. */}
+      </View>
       <GuardedRail
         style={styles.tabsScroll}
         onLayout={(e) => setTabsViewportW(e.nativeEvent.layout.width)}
@@ -1253,7 +1365,7 @@ export default function ProfileScreen() {
             <TouchableOpacity
               key={tab.key}
               style={[styles.tab, tabsFit && styles.tabFit]}
-              onPress={() => setActiveTab(tab.key)}
+              onPress={() => switchTab(tab.key)}
               onLayout={onTabLayout(tab.key)}
             >
               <Ionicons
@@ -1356,45 +1468,60 @@ export default function ProfileScreen() {
         currentAvatar={avatarUrl ?? null}
       />
 
-      {/* Pinned header on top (scroll-away via useScrollAwayHeader) with the grids
-          SLIDING under it — the visited-profile structure, where the slide works.
-          box-none lets a drag on the card's empty areas pass through to scroll the
-          grid beneath (so the card is still a scroll handle), while its buttons and
-          tabs stay tappable. body overflow:hidden clips both at the nav bar; pagerW
-          is measured so each page in the strip is exactly one screen wide. */}
+      {/* Every sub-tab is its own native list, and each list's HEADER is the profile
+          card — so dragging the card is that list's own native scroll (home-feed
+          smooth, real momentum). All tabs stay MOUNTED and stacked; switching just
+          flips which is visible, so a sub-tab change is an instant, glitch-free swap
+          with nothing to rebuild (remounting on each switch is what felt jumpy). Each
+          list keeps its own scroll position. Safe to mount the card per tab because
+          StorybookShelf is built for it (module-cache seed + once-per-session guard).
+          pageSwipePan (root) steps the sub-tabs; the card's user-info block opts out
+          of it via hRailTouchRef, so a side-swipe there does nothing. */}
       <View
         style={styles.body}
-        onLayout={(e) => { const w = e.nativeEvent.layout.width; if (w > 0 && Math.abs(w - pagerW) > 0.5) setPagerW(w); }}
+        onLayout={(e) => {
+          const { height: h, width: w } = e.nativeEvent.layout;
+          if (h > 0 && Math.abs(h - viewportH) > 1) setViewportH(h);
+          if (w > 0 && Math.abs(w - viewportW) > 1) setViewportW(w);
+        }}
       >
-        <Reanimated.View onLayout={onOverlayLayout} style={[styles.headerOverlay, headerStyle]} pointerEvents="box-none">
-          {renderProfileHeader()}
-        </Reanimated.View>
-
-        {/* Grids: all mounted, placed side by side; the strip translates so the
-            active one sits in view and eases across on a switch. */}
-        <Reanimated.View style={[styles.strip, slideStyle]}>
-          {orderedKeys.map((key, i) => {
-            const refresh = (
-              <RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchProfile().catch(() => { setLoading(false); setRefreshing(false); }); }} tintColor={tabAccent} colors={[tabAccent]} progressViewOffset={overlayH} />
-            );
-            return (
-              <View key={key} pointerEvents={key === activeTab ? 'auto' : 'none'} style={[styles.page, { left: i * pagerW, width: pagerW }]}>
-                {key === 'playlists' || key === 'music' ? (
-                  <Reanimated.ScrollView
-                    ref={setTabRef(key)}
-                    onScroll={onScrollForTab(key)}
-                    scrollEventThrottle={16}
-                    showsVerticalScrollIndicator={false}
-                    contentContainerStyle={[styles.pageContent, { paddingTop: overlayH }]}
-                    refreshControl={refresh}
-                  >
-                    {key === 'playlists' ? renderPlaylists() : renderMusicList(dataForTab('music'))}
-                  </Reanimated.ScrollView>
-                ) : renderGridPage(key, refresh)}
-              </View>
-            );
-          })}
-        </Reanimated.View>
+        {orderedKeys.map((key) => {
+          const isActive = key === activeTab;
+          const refresh = (
+            <RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchProfile().catch(() => { setLoading(false); setRefreshing(false); }); }} tintColor={tabAccent} colors={[tabAccent]} />
+          );
+          // Pure opacity swap: all pages stacked and absolutely filling the body,
+          // the active one opaque, the rest transparent and untouchable. No
+          // transform, ever — so switching tabs can't shift or glitch the page.
+          return (
+            <View
+              key={key}
+              style={[StyleSheet.absoluteFill, { opacity: isActive ? 1 : 0 }]}
+              pointerEvents={isActive ? 'auto' : 'none'}
+            >
+              {key === 'playlists' || key === 'music' ? (
+                <ScrollView
+                  ref={(r) => { listRefs.current[key] = r; }}
+                  onScroll={(e) => handleListScroll(key, e)}
+                  scrollEventThrottle={16}
+                  showsVerticalScrollIndicator={false}
+                  // STABLE content size: at least one viewport past the card, so the
+                  // card can always scroll fully away (sync targets up to its height)
+                  // no matter how little is on the tab — and it NEVER changes on
+                  // scroll, so switching in can't resize the content and snap the grid.
+                  contentContainerStyle={[
+                    styles.pageContent,
+                    viewportH > 0 ? { minHeight: viewportH + cardH + 24 } : null,
+                  ]}
+                  refreshControl={refresh}
+                >
+                  {renderProfileHeader()}
+                  {key === 'playlists' ? renderPlaylists() : renderMusicList(dataForTab('music'))}
+                </ScrollView>
+              ) : renderGridPage(key, refresh)}
+            </View>
+          );
+        })}
       </View>
       {/* Page Health — a private slide-out side meter (right edge, at the shop slot).
           Collapsed via the root's passive onTouchStart, so a scroll/swipe dismisses it
@@ -1406,8 +1533,8 @@ export default function ProfileScreen() {
 
 const makeStyles = (colors: ThemePalette) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
-  // Clips the horizontally-sliding grids at the nav bar on a sub-tab switch, and
-  // clips the pinned header when it scrolls up.
+  // Holds the stacked sub-tab pages (each absoluteFill); overflow clips a page's
+  // own vertical scroll at the body edges.
   body: { flex: 1, overflow: 'hidden' },
   // The pinned profile card + tab strip — one absolute layer above the grids,
   // translated up as the active grid scrolls (useScrollAwayHeader).

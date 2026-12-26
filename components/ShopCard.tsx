@@ -5,6 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { SPACING, RADIUS, SHADOWS, GRADIENTS, type ThemePalette } from '../constants/theme';
 import { useTheme, useThemedStyles } from '../contexts/ThemeContext';
 import { useTranslation } from '../contexts/LanguageContext';
+import { useReduceMotion } from '../lib/a11y';
 
 // A friendly, always-present promo card injected ONCE into the Home feed: tap it to
 // open the shop and browse beats, songs and more to buy. It is a feed sentinel (like
@@ -20,6 +21,8 @@ function ShopCardBase({ onPress }: { onPress: () => void }) {
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
 
+  const reduceMotion = useReduceMotion();
+
   const enter = useRef(new Animated.Value(0)).current;
   const loop = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -31,6 +34,24 @@ function ShopCardBase({ onPress }: { onPress: () => void }) {
     breathe.start();
     return () => breathe.stop();
   }, [enter, loop]);
+
+  // Title reads FIRST, then slowly crossfades to the description and back, so the card keeps
+  // "talking" and feels alive. 0 = title, 1 = description. Native-driven opacity only; under
+  // reduce-motion the loop is skipped and both lines show stacked.
+  const cycle = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (reduceMotion) return;
+    const anim = Animated.loop(Animated.sequence([
+      Animated.delay(4200),
+      Animated.timing(cycle, { toValue: 1, duration: 520, easing: Easing.inOut(Easing.cubic), useNativeDriver: true }),
+      Animated.delay(4200),
+      Animated.timing(cycle, { toValue: 0, duration: 520, easing: Easing.inOut(Easing.cubic), useNativeDriver: true }),
+    ]));
+    const timer = setTimeout(() => anim.start(), 950); // let the entrance land on the title first
+    return () => { clearTimeout(timer); anim.stop(); };
+  }, [cycle, reduceMotion]);
+  const titleCycleOp = cycle.interpolate({ inputRange: [0, 1], outputRange: [1, 0] });
+  const subCycleOp = cycle.interpolate({ inputRange: [0, 1], outputRange: [0, 1] });
 
   // Each element fades + rises over its own slice of the entrance timeline (stagger).
   const fade = (from: number, to: number) => enter.interpolate({ inputRange: [from, to], outputRange: [0, 1], extrapolate: 'clamp' });
@@ -48,7 +69,7 @@ function ShopCardBase({ onPress }: { onPress: () => void }) {
       <Pressable
         onPress={onPress}
         accessibilityRole="button"
-        accessibilityLabel={`${t('shopCard.title')}. ${t('shopCard.cta')}`}
+        accessibilityLabel={`${t('shopCard.title')}. ${t('shopCard.sub')}. ${t('shopCard.cta')}`}
         style={({ pressed }) => (pressed ? styles.pressed : undefined)}
       >
         <LinearGradient
@@ -69,12 +90,25 @@ function ShopCardBase({ onPress }: { onPress: () => void }) {
             <Ionicons name="storefront" size={34} color="#fff" />
           </Animated.View>
 
-          <Animated.Text style={[styles.title, { opacity: fade(0.15, 0.65), transform: [{ translateY: rise(0.15, 0.65) }, { scale: popIn(0.15, 0.65) }] }]} numberOfLines={2}>
-            {t('shopCard.title')}
-          </Animated.Text>
-          <Animated.Text style={[styles.sub, { opacity: fade(0.3, 0.8), transform: [{ translateY: rise(0.3, 0.8) }, { scale: popIn(0.3, 0.8) }] }]} numberOfLines={3}>
-            {t('shopCard.sub')}
-          </Animated.Text>
+          {reduceMotion ? (
+            <>
+              <Animated.Text style={[styles.title, { opacity: fade(0.15, 0.65), transform: [{ translateY: rise(0.15, 0.65) }, { scale: popIn(0.15, 0.65) }] }]} numberOfLines={2}>
+                {t('shopCard.title')}
+              </Animated.Text>
+              <Animated.Text style={[styles.sub, { opacity: fade(0.3, 0.8), transform: [{ translateY: rise(0.3, 0.8) }, { scale: popIn(0.3, 0.8) }] }]} numberOfLines={3}>
+                {t('shopCard.sub')}
+              </Animated.Text>
+            </>
+          ) : (
+            <Animated.View style={[styles.cycleSlot, { opacity: fade(0.15, 0.65), transform: [{ translateY: rise(0.15, 0.65) }, { scale: popIn(0.15, 0.65) }] }]}>
+              <Animated.View style={[StyleSheet.absoluteFill, styles.cycleCenter, { opacity: titleCycleOp }]} pointerEvents="none">
+                <Text style={styles.title} numberOfLines={2}>{t('shopCard.title')}</Text>
+              </Animated.View>
+              <Animated.View style={[StyleSheet.absoluteFill, styles.cycleCenter, { opacity: subCycleOp }]} pointerEvents="none">
+                <Text style={[styles.sub, styles.cycleSub]} numberOfLines={3}>{t('shopCard.sub')}</Text>
+              </Animated.View>
+            </Animated.View>
+          )}
 
           <Animated.View style={[styles.cta, { opacity: fade(0.45, 0.95), transform: [{ translateY: rise(0.45, 0.95) }, { scale: popIn(0.45, 0.95) }, { scale: ctaPulse }] }]}>
             <Text style={styles.ctaText}>{t('shopCard.cta')}</Text>
@@ -104,8 +138,13 @@ const makeStyles = (colors: ThemePalette) => StyleSheet.create({
     alignItems: 'center', justifyContent: 'center',
     borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.4)',
   },
-  title: { color: '#fff', fontSize: 30, fontWeight: '900', textAlign: 'center', letterSpacing: 0.3 },
-  sub: { color: 'rgba(255,255,255,0.92)', fontSize: 15, fontWeight: '600', textAlign: 'center', lineHeight: 20, marginTop: 6, maxWidth: '88%' },
+  title: { color: '#fff', fontSize: 30, lineHeight: 34, fontWeight: '900', textAlign: 'center', letterSpacing: 0.3 },
+  sub: { color: '#FFFFFF', fontSize: 15, fontWeight: '700', textAlign: 'center', lineHeight: 20, marginTop: 6, maxWidth: '88%' },
+  // Fixed-height stage the title and description crossfade within (overlaid, centred), so the
+  // cycle never nudges the icon above or the CTA below. Tall enough for a 2-line title.
+  cycleSlot: { height: 72, alignSelf: 'stretch' },
+  cycleCenter: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: SPACING.sm },
+  cycleSub: { marginTop: 0 },
   cta: {
     flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: SPACING.md,
     backgroundColor: '#fff', borderRadius: RADIUS.full,

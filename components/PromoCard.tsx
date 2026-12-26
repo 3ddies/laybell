@@ -5,6 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { SPACING, RADIUS, SHADOWS } from '../constants/theme';
 import { useThemedStyles } from '../contexts/ThemeContext';
 import { useTranslation } from '../contexts/LanguageContext';
+import { useReduceMotion } from '../lib/a11y';
 
 type IconName = keyof typeof Ionicons.glyphMap;
 
@@ -41,12 +42,14 @@ function PromoCardBase({ onPress, icon, motifs, titleKey, subKey, ctaKey, fill =
   const { t } = useTranslation();
 
   const ink = mono ? '#111111' : '#FFFFFF';
-  const subInk = mono ? 'rgba(17,17,17,0.66)' : 'rgba(255,255,255,0.92)';
+  const subInk = mono ? 'rgba(17,17,17,0.86)' : '#FFFFFF';
   const motifInk = mono ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.12)';
   const circleBg = mono ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.22)';
   const circleBorder = mono ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.4)';
   const ctaBg = mono ? '#111111' : '#FFFFFF';
   const ctaInk = mono ? '#FFFFFF' : fill[0];
+
+  const reduceMotion = useReduceMotion();
 
   const enter = useRef(new Animated.Value(0)).current;
   const loop = useRef(new Animated.Value(0)).current;
@@ -59,6 +62,24 @@ function PromoCardBase({ onPress, icon, motifs, titleKey, subKey, ctaKey, fill =
     breathe.start();
     return () => breathe.stop();
   }, [enter, loop]);
+
+  // The title reads FIRST, then crossfades to the description and back, on a slow loop — the
+  // card keeps "talking" so it feels alive and pulls the eye. 0 = title shown, 1 = description.
+  // Native-driven opacity only. Under reduce-motion we skip the loop and show both stacked.
+  const cycle = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (reduceMotion) return;
+    const anim = Animated.loop(Animated.sequence([
+      Animated.delay(4200),
+      Animated.timing(cycle, { toValue: 1, duration: 520, easing: Easing.inOut(Easing.cubic), useNativeDriver: true }),
+      Animated.delay(4200),
+      Animated.timing(cycle, { toValue: 0, duration: 520, easing: Easing.inOut(Easing.cubic), useNativeDriver: true }),
+    ]));
+    const timer = setTimeout(() => anim.start(), 950); // let the entrance land on the title first
+    return () => { clearTimeout(timer); anim.stop(); };
+  }, [cycle, reduceMotion]);
+  const titleCycleOp = cycle.interpolate({ inputRange: [0, 1], outputRange: [1, 0] });
+  const subCycleOp = cycle.interpolate({ inputRange: [0, 1], outputRange: [0, 1] });
 
   const fade = (from: number, to: number) => enter.interpolate({ inputRange: [from, to], outputRange: [0, 1], extrapolate: 'clamp' });
   const rise = (from: number, to: number) => enter.interpolate({ inputRange: [from, to], outputRange: [24, 0], extrapolate: 'clamp' });
@@ -83,12 +104,27 @@ function PromoCardBase({ onPress, icon, motifs, titleKey, subKey, ctaKey, fill =
         <Ionicons name={icon} size={34} color={ink} />
       </Animated.View>
 
-      <Animated.Text style={[styles.title, { color: ink }, { opacity: fade(0.15, 0.65), transform: [{ translateY: rise(0.15, 0.65) }, { scale: popIn(0.15, 0.65) }] }]} numberOfLines={2}>
-        {t(titleKey)}
-      </Animated.Text>
-      <Animated.Text style={[styles.sub, { color: subInk }, { opacity: fade(0.3, 0.8), transform: [{ translateY: rise(0.3, 0.8) }, { scale: popIn(0.3, 0.8) }] }]} numberOfLines={3}>
-        {t(subKey)}
-      </Animated.Text>
+      {reduceMotion ? (
+        // Reduce-motion: no cycling — title and description shown together, as before.
+        <>
+          <Animated.Text style={[styles.title, { color: ink }, { opacity: fade(0.15, 0.65), transform: [{ translateY: rise(0.15, 0.65) }, { scale: popIn(0.15, 0.65) }] }]} numberOfLines={2}>
+            {t(titleKey)}
+          </Animated.Text>
+          <Animated.Text style={[styles.sub, { color: subInk }, { opacity: fade(0.3, 0.8), transform: [{ translateY: rise(0.3, 0.8) }, { scale: popIn(0.3, 0.8) }] }]} numberOfLines={3}>
+            {t(subKey)}
+          </Animated.Text>
+        </>
+      ) : (
+        // One slot, two layers crossfading: the title enters first, then cycles with the sub.
+        <Animated.View style={[styles.cycleSlot, { opacity: fade(0.15, 0.65), transform: [{ translateY: rise(0.15, 0.65) }, { scale: popIn(0.15, 0.65) }] }]}>
+          <Animated.View style={[StyleSheet.absoluteFill, styles.cycleCenter, { opacity: titleCycleOp }]} pointerEvents="none">
+            <Text style={[styles.title, { color: ink }]} numberOfLines={2}>{t(titleKey)}</Text>
+          </Animated.View>
+          <Animated.View style={[StyleSheet.absoluteFill, styles.cycleCenter, { opacity: subCycleOp }]} pointerEvents="none">
+            <Text style={[styles.sub, styles.cycleSub, { color: subInk }]} numberOfLines={3}>{t(subKey)}</Text>
+          </Animated.View>
+        </Animated.View>
+      )}
 
       <Animated.View style={[styles.cta, { backgroundColor: ctaBg }, { opacity: fade(0.45, 0.95), transform: [{ translateY: rise(0.45, 0.95) }, { scale: popIn(0.45, 0.95) }, { scale: ctaPulse }] }]}>
         <Text style={[styles.ctaText, { color: ctaInk }]}>{t(ctaKey)}</Text>
@@ -102,7 +138,7 @@ function PromoCardBase({ onPress, icon, motifs, titleKey, subKey, ctaKey, fill =
       <Pressable
         onPress={onPress}
         accessibilityRole="button"
-        accessibilityLabel={`${t(titleKey)}. ${t(ctaKey)}`}
+        accessibilityLabel={`${t(titleKey)}. ${t(subKey)}. ${t(ctaKey)}`}
         style={({ pressed }) => (pressed ? styles.pressed : undefined)}
       >
         {mono ? (
@@ -133,8 +169,13 @@ const makeStyles = () => StyleSheet.create({
     width: 76, height: 76, borderRadius: 38, marginBottom: SPACING.md,
     alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth,
   },
-  title: { fontSize: 30, fontWeight: '900', textAlign: 'center', letterSpacing: 0.3 },
-  sub: { fontSize: 15, fontWeight: '600', textAlign: 'center', lineHeight: 20, marginTop: 6, maxWidth: '88%' },
+  title: { fontSize: 30, lineHeight: 34, fontWeight: '900', textAlign: 'center', letterSpacing: 0.3 },
+  sub: { fontSize: 15, fontWeight: '700', textAlign: 'center', lineHeight: 20, marginTop: 6, maxWidth: '88%' },
+  // Fixed-height stage the title and description crossfade within (both centred, overlaid), so
+  // the cycle never nudges the icon above or the CTA below. Tall enough for a 2-line title.
+  cycleSlot: { height: 72, alignSelf: 'stretch' },
+  cycleCenter: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: SPACING.sm },
+  cycleSub: { marginTop: 0 },
   cta: {
     flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: SPACING.md,
     borderRadius: RADIUS.full, paddingHorizontal: SPACING.md + 4, paddingVertical: 11,
