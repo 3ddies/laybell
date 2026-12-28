@@ -48,9 +48,15 @@ vc25 live ("Latest release 1.1.7"). Social-proof bubbles + smoother profile tabs
   device backstop 3/hr·12/24h). Verified live (hourly + daily + device caps + authenticated grant).
   Deployed once iOS 1.1.8 went live; Android 1.1.8 users get the new server caps harmlessly on their
   old build until 1.1.8 lands. Revert = re-run `supabase/sql/views.sql`.
-- 🌐 **Web seller page ("List your beats" upload + `/creators`) is still only on
-  `feat/web-sell-page`, NOT deployed** — merge the branch → `dev` to ship it via Vercel when ready
-  (independent of the phone release).
+- ✅ **Web seller page + polish DEPLOYED to prod 2026-12-27** — `feat/web-sell-page` → `dev`
+  (commit `a1a4ca4`), Vercel auto-deployed to shop.laybell.app. Ships the **"List your beats"**
+  `/sell` upload (**money-reviewed — no money bug**: price is seller-set + capped, fee computed
+  server-side at checkout via `shop_begin_stripe_order`, RLS blocks cross-user listings, deliverable
+  stays private), `/creators`, grouped Shop+cart, the **+** compose FAB, and a **Chromium
+  upload-hang fix** on `/create` + `/sell` (on-screen preview + the upload were reading the same
+  `File` → deadlock; now copy bytes into memory at pick time and upload a separate blob). Prod build
+  passed clean; FAB + routes verified live. **Still untested end-to-end:** a real `/sell` listing
+  through the UI (owner to confirm).
 - ✅ **`supabase/sql/post_privacy.sql` DEPLOYED to prod 2026-12-02** — verified live (3 profile
   cols + 6 post cols + 3 functions + 3 triggers); privacy toggles enforced server-side.
 - **Android FGS "Media playback" declaration** — demo video submitted 2026-12-15, in review; not
