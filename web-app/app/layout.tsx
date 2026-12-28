@@ -4,6 +4,7 @@ import { Inter, Nunito } from 'next/font/google';
 import AuthNav from './AuthNav';
 import CartLink from './CartLink';
 import SearchBox from './SearchBox';
+import CreateFab from './CreateFab';
 import { SITE_URL } from '@/lib/site';
 
 // Inter is the site's one UI/display face — clean, iOS/SF-Pro feel, the same look
@@ -55,15 +56,19 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             </a>
             <SearchBox />
             <div className="top-actions">
-              <a className="navlink shoplink" href="/market">Shop</a>
-              <CartLink />
               <AuthNav />
               <a className="btn btn-primary" href={OPEN} target="_blank" rel="noopener noreferrer">Get the app</a>
+              <div className="corner-actions">
+                <a className="navlink shoplink" href="/market">Shop</a>
+                <CartLink />
+              </div>
             </div>
           </div>
         </header>
 
         {children}
+
+        <CreateFab />
 
         <footer className="site">
           <div className="wrap">

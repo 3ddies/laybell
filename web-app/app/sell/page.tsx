@@ -101,11 +101,15 @@ export default function SellPage() {
     return () => URL.revokeObjectURL(u);
   }, [cover]);
 
-  function pickCover(e: React.ChangeEvent<HTMLInputElement>) {
+  async function pickCover(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0]; if (!f) return;
     if (!f.type.startsWith('image/')) return setErr('Cover must be an image (JPG, PNG or WebP).');
     if (f.size > COVER_MAX) return setErr('Cover image is too large (max 15MB).');
-    setErr(null); setCover(f);
+    setErr(null);
+    // Copy the bytes into memory NOW, before the <img> preview reads this File. A disk-backed
+    // File read by both the preview and the upload at once deadlocks the upload in Chromium.
+    try { setCover(new File([await f.arrayBuffer()], f.name, { type: f.type })); }
+    catch { setCover(f); }
   }
   function pickPreview(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0]; if (!f) return;
@@ -173,7 +177,9 @@ export default function SellPage() {
 
       // 3) Upload public cover + preview to the `shop` bucket.
       const coverPath = `${id}/${listingId}/cover.${extOf(cover!, 'jpg')}`;
-      const cu = await sb.storage.from('shop').upload(coverPath, cover!, { contentType: cover!.type, upsert: false });
+      // Upload an in-memory copy, never the original File the preview <img> is still displaying.
+      const coverBody = new Blob([await cover!.arrayBuffer()], { type: cover!.type });
+      const cu = await sb.storage.from('shop').upload(coverPath, coverBody, { contentType: cover!.type, upsert: false });
       if (cu.error) throw cu.error;
       const cover_url = sb.storage.from('shop').getPublicUrl(coverPath).data.publicUrl;
 

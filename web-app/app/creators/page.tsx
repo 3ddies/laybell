@@ -1,4 +1,3 @@
-import Link from 'next/link';
 import type { Metadata } from 'next';
 import { OpenCTA } from '../components';
 
@@ -94,7 +93,6 @@ export default function CreatorsLanding() {
           </p>
           <div className="hm-cta hm-rise" style={{ animationDelay: '.24s' }}>
             <OpenCTA label="Get the app" />
-            <Link className="btn btn-ghost" href="/sell">List your beats on the web</Link>
           </div>
         </div>
       </section>

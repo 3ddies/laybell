@@ -18,33 +18,43 @@ console access, money, identity), or **[LEGAL]** (needs a professional or a fili
 
 ---
 
-## 0.0 ✅ THE CURRENT STATE — updated 2026-12-02
+## 0.0 ✅ THE CURRENT STATE — updated 2026-12-27
 
-**1.1.7 SUBMITTED to BOTH stores 2026-12-02.** Ships the **social-proof bubbles** (people you
-follow who liked/reposted show on feed posts + vertical reels; swipe to dismiss, tap for an
-inline reply sheet, **+N** opens the full likes list with friends on top) and the **smoother
-profile tab transitions** (pin-the-header + slide the sub-tab content — reverses 1.1.6's
-scroll-with-grid). **Pure JS/TS — no new native module, NO money code, NO new SQL**
-(social-proof is client-side; `jobs.sql` stays un-run because **Laybell Jobs is PARKED behind
-`JOBS_ENABLED=false`** and did NOT ship). `docs/RELEASE_NOTES_1.1.7.md` has the notes.
-- **iOS build 28** → ASC **1.1.7 "Waiting for Review"** (auto-release on approval). Newest
-  Midnight set-B screenshots confirmed in the listing + the **CORRECTED** app-preview video
-  swapped in (replaced the letterboxed 1.1.5/1.1.6 cut). Non-blocking ASC advisories noted and
-  ignored: ITMS-90725 (iOS 27 SDK by Apr 2027), age-ratings by Jan 15 2027, China security
-  assessment by Jan 31 2027.
-- **Android vc25** → Play **"Changes in review"**, full rollout, managed-publishing OFF →
-  **auto-publishes on approval**. Only warning was the benign "no deobfuscation file" note.
+**1.1.8 SUBMITTED to BOTH stores 2026-12-26.** Ships **impression-play view-counting** (a video
+view is credited on ANY on-screen play — one per play-session, capped **2/viewer/hour** + an
+**age-gated daily backstop** 8 established / 4 new + device backstop; **audio streams UNCHANGED**
+playback-only; **logged-out users still never count**) plus an **Explore + profile visual-polish
+pass** (bare corner play/stream counts, play counts on vertical reels, **fixed album titles** on
+the "more of what you like" rails, tidier genre-tab spacing, bolder promo/shop card copy, smoother
+profile scroll). **Pure JS/TS build; the ONLY server half is `views_impression.sql`, deliberately
+NOT yet deployed.** Cut from `feat/web-sell-page`, which also carries the earlier **PKCE auth
+hardening** + reset-password back-button + Android location-block (the two web-app commits don't
+touch the native binary). Commits `831b19b` polish, `d49d095` view-count, `5d43a22` version bump —
+all pushed.
+- **iOS build 29** → **1.1.8 LIVE on the App Store 2026-12-27** (approved + auto-released to all
+  users; confirmed via Apple's public lookup). Metadata + set-B screenshots inherited from 1.1.7.
+  Same non-blocking China / age-rating advisories, ignored.
+- **Android vc26** → Play **"Changes in review"** on the live **Edwin Devron Hall** account, full
+  rollout 6 countries, managed-publishing OFF → **auto-publishes on approval**. Only the benign
+  "no deobfuscation file" warning.
+
+**1.1.7** (submitted 2026-12-02) is now **LIVE** — iOS build 28 "Ready for Distribution"; Android
+vc25 live ("Latest release 1.1.7"). Social-proof bubbles + smoother profile tabs;
+`docs/RELEASE_NOTES_1.1.7.md`.
 
 **⚠️ CARRYOVER OWNER ACTIONS:**
-- ✅ **`supabase/sql/post_privacy.sql` DEPLOYED to prod 2026-12-02** — owner-authorized, run via
-  `supabase db query --linked --yes`; verified live (3 profile-default cols + 6 post cols + 3
-  functions + 3 triggers). Privacy toggles now enforced server-side; comments-off blocked at the
-  DB even for old builds.
-- **Android Foreground-service-permissions declaration** — "Media playback" is ticked, but it
-  needs a **video LINK** (YouTube-unlisted / Drive "anyone with link") demonstrating background
-  audio + lock-screen controls. Owner-only (can't upload to their account). NOT blocking the
-  submission — 1.1.7 went into review without it — but complete it to avoid a review bounce /
-  policy deadline.
+- ✅ **`supabase/sql/views_impression.sql` DEPLOYED to prod 2026-12-27** — the server half of the
+  view-count change (new `record_view`: no anon, no self-view, 2/hr cap, age-gated daily cap 8/4,
+  device backstop 3/hr·12/24h). Verified live (hourly + daily + device caps + authenticated grant).
+  Deployed once iOS 1.1.8 went live; Android 1.1.8 users get the new server caps harmlessly on their
+  old build until 1.1.8 lands. Revert = re-run `supabase/sql/views.sql`.
+- 🌐 **Web seller page ("List your beats" upload + `/creators`) is still only on
+  `feat/web-sell-page`, NOT deployed** — merge the branch → `dev` to ship it via Vercel when ready
+  (independent of the phone release).
+- ✅ **`supabase/sql/post_privacy.sql` DEPLOYED to prod 2026-12-02** — verified live (3 profile
+  cols + 6 post cols + 3 functions + 3 triggers); privacy toggles enforced server-side.
+- **Android FGS "Media playback" declaration** — demo video submitted 2026-12-15, in review; not
+  blocking (1.1.7/1.1.8 went into review without it) but finish to avoid a policy bounce.
 
 **1.1.6 SUBMITTED both stores 2026-11-29** (iOS build 27 → App Review, auto-release on approval;
 Android vc24 → Play review, full rollout to 6 countries US+CA/GB/IE/AU/NZ on approval; iOS stays
